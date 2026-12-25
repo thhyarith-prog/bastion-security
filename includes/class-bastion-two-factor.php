@@ -357,7 +357,7 @@ class Bastion_Two_Factor {
 				<p class="bastion-tfa-status is-on"><span class="dashicons dashicons-yes-alt"></span> <?php esc_html_e( 'Enabled. A code from the authenticator app is required at every sign-in.', 'bastion-security' ); ?></p>
 				<p class="description"><?php echo esc_html( sprintf( _n( '%d backup code left.', '%d backup codes left.', $left, 'bastion-security' ), $left ) ); ?></p>
 				<?php if ( $self ) : ?>
-					<p><input type="text" class="regular-text bastion-tfa-code" placeholder="<?php esc_attr_e( 'Current 6-digit code', 'bastion-security' ); ?>" inputmode="numeric" autocomplete="one-time-code" style="max-width:200px"></p>
+					<p><label for="bastion-tfa-current"><?php esc_html_e( 'Current 6-digit code', 'bastion-security' ); ?></label><br><input type="text" id="bastion-tfa-current" class="regular-text bastion-tfa-code" inputmode="numeric" autocomplete="one-time-code" style="max-width:200px"></p>
 				<?php endif; ?>
 				<p>
 					<?php if ( $self ) : ?><button type="button" class="button" data-tfa="regen"><?php esc_html_e( 'New backup codes', 'bastion-security' ); ?></button><?php endif; ?>
@@ -406,7 +406,7 @@ class Bastion_Two_Factor {
 		$msg   = $days > 0
 			? sprintf( _n( 'Your role requires two-factor authentication. Set it up within %d day to keep access.', 'Your role requires two-factor authentication. Set it up within %d days to keep access.', $days, 'bastion-security' ), $days )
 			: __( 'Your role requires two-factor authentication. Set it up now to continue using the dashboard.', 'bastion-security' );
-		printf( '<div class="notice notice-warning"><p><strong>Bastion:</strong> %s <a href="%s">%s</a></p></div>', esc_html( $msg ), esc_url( admin_url( 'profile.php#bastion-2fa' ) ), esc_html__( 'Set up now', 'bastion-security' ) );
+		printf( '<div class="notice pd-notice notice-warning"><p><strong>Bastion:</strong> %s <a href="%s">%s</a></p></div>', esc_html( $msg ), esc_url( admin_url( 'profile.php#bastion-2fa' ) ), esc_html__( 'Set up now', 'bastion-security' ) );
 	}
 
 	/* ================================================================= AJAX */

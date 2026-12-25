@@ -95,12 +95,15 @@ class Bastion_Autofix {
 	private static function set( $key, $value ) {
 		$before = Bastion_Settings::get( $key );
 		Bastion_Settings::update( array( $key => $value ) );
-		return array( 'key' => $key, 'value' => $before );
+		return array( 'key' => $key, 'value' => $before, 'set' => $value );
 	}
 
 	public static function undo_setting( $data ) {
 		if ( ! is_array( $data ) || empty( $data['key'] ) || ! in_array( $data['key'], array( 'waf_mode', 'comment_shield' ), true ) ) {
 			return new WP_Error( 'bastion_undo_bad', __( 'This change cannot be undone automatically.', 'bastion-security' ) );
+		}
+		if ( isset( $data['set'] ) && Bastion_Settings::get( $data['key'] ) !== $data['set'] ) {
+			return new WP_Error( 'bastion_undo_changed', __( 'You have changed this setting since then, so it was left as it is.', 'bastion-security' ) );
 		}
 		Bastion_Settings::update( array( $data['key'] => $data['value'] ) );
 		return true;

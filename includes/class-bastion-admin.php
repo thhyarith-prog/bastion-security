@@ -108,6 +108,8 @@ class Bastion_Admin {
 					'confirmQuarantine' => __( 'Move this file to quarantine? If it belongs to a theme or plugin you trust, update that theme or plugin instead: the file may be needed. You can restore it from the quarantine list at any time, and if the site stops because of it, Bastion tries to put it back by itself.', 'bastion-security' ),
 					'confirmRepair'     => __( 'Replace this file with the official WordPress.org copy? The current version is kept in quarantine.', 'bastion-security' ),
 					'confirmDelete'     => __( 'Permanently delete this quarantined file? This cannot be undone.', 'bastion-security' ),
+					'confirmWafOff'     => __( 'Turn the firewall off? Attacks on this site will no longer be blocked.', 'bastion-security' ),
+					'copyManual'        => __( 'The codes are selected: press Ctrl+C (or ⌘C) to copy them.', 'bastion-security' ),
 					'confirmDisable2fa' => __( 'Turn off two-factor authentication for this account?', 'bastion-security' ),
 					'scanning'          => __( 'Scanning…', 'bastion-security' ),
 					'error'             => __( 'Something went wrong. Please reload and try again.', 'bastion-security' ),
@@ -145,7 +147,7 @@ class Bastion_Admin {
 		}
 		$proxy = Bastion_Firewall::proxy_problem();
 		if ( $proxy ) {
-			echo '<div class="notice notice-warning"><p><strong>' . esc_html__( 'Bastion Security cannot tell your visitors apart.', 'bastion-security' ) . '</strong> '
+			echo '<div class="notice pd-notice notice-warning"><p><strong>' . esc_html__( 'Bastion Security cannot tell your visitors apart.', 'bastion-security' ) . '</strong> '
 				. esc_html__( 'Your site is behind a proxy, so everyone seems to have the same address and attackers are not blocked automatically.', 'bastion-security' ) . ' '
 				. esc_html( sprintf( /* translators: %s: IP address */ __( 'With the right setting, Bastion sees you as %s.', 'bastion-security' ), $proxy['ip'] ) ) . '</p>'
 				. '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="margin:0 0 10px">' . wp_nonce_field( 'bastion_ip_mode', '_wpnonce', true, false )
@@ -155,7 +157,7 @@ class Bastion_Admin {
 		$ours   = $screen && false !== strpos( $screen->id, 'bastion' );
 		if ( get_transient( 'bastion_welcome' ) && ! $ours ) {
 			printf(
-				'<div class="notice notice-success is-dismissible"><p><strong>%s</strong> %s <a class="button button-primary" style="margin-left:8px" href="%s">%s</a></p></div>',
+				'<div class="notice pd-notice notice-success is-dismissible"><p><strong>%s</strong> %s <a class="button button-primary" style="margin-left:8px" href="%s">%s</a></p></div>',
 				esc_html__( 'Bastion Security is protecting your site.', 'bastion-security' ),
 				esc_html__( 'The firewall and login protection are already on. Run your first scan and set up two-factor.', 'bastion-security' ),
 				esc_url( admin_url( 'admin.php?page=bastion' ) ),
@@ -165,7 +167,7 @@ class Bastion_Admin {
 		$note = $ours && isset( $_GET['bastion_msg'] ) ? get_transient( 'bastion_msg_' . get_current_user_id() ) : false; // phpcs:ignore
 		if ( is_array( $note ) ) {
 			delete_transient( 'bastion_msg_' . get_current_user_id() );
-			printf( '<div class="notice notice-%s is-dismissible"><p>%s</p></div>', $note['error'] ? 'error' : 'success', esc_html( $note['msg'] ) );
+			printf( '<div class="notice pd-notice notice-%s is-dismissible"><p>%s</p></div>', $note['error'] ? 'error' : 'success', esc_html( $note['msg'] ) );
 		}
 	}
 
@@ -208,20 +210,23 @@ class Bastion_Admin {
 		$serious = (int) $c[3] + (int) $c[4];
 		$open    = (int) $c[1] + (int) $c[2] + $serious;
 		$fw      = Bastion_Firewall::status();
-		if ( $serious ) {
+		if ( 'disabled' === $fw ) {
+			$dot  = 'bad';
+			$text = __( 'Firewall is off', 'bastion-security' );
+		} elseif ( $serious ) {
 			$dot  = 'bad';
 			$text = sprintf( /* translators: %d: number */ _n( '%d serious issue', '%d serious issues', $serious, 'bastion-security' ), $serious );
 		} elseif ( $open ) {
 			$dot  = 'warn';
 			$text = sprintf( /* translators: %d: number */ _n( '%d issue to review', '%d issues to review', $open, 'bastion-security' ), $open );
+		} elseif ( ! get_option( 'bastion_last_scan_completed' ) ) {
+			$dot  = 'warn';
+			$text = __( 'Not scanned yet', 'bastion-security' );
 		} else {
 			$dot  = '';
 			$text = __( 'Protected', 'bastion-security' );
 		}
-		$fw_text = 'disabled' === $fw ? __( 'firewall off', 'bastion-security' ) : ( 'extended' === $fw ? __( 'firewall runs before WordPress', 'bastion-security' ) : __( 'firewall on', 'bastion-security' ) );
-		if ( 'disabled' === $fw && ! $serious ) {
-			$dot = 'warn';
-		}
+		$fw_text = 'disabled' === $fw ? __( 'attacks are not blocked', 'bastion-security' ) : ( 'extended' === $fw ? __( 'firewall runs before WordPress', 'bastion-security' ) : __( 'firewall on', 'bastion-security' ) );
 		printf( '<a class="pd-brand__status" href="%1$s"><span class="pd-dot%2$s" aria-hidden="true"></span>%3$s <small>%4$s</small></a>', esc_url( admin_url( 'admin.php?page=bastion' ) ), $dot ? ' pd-dot--' . esc_attr( $dot ) : '', esc_html( $text ), esc_html( $fw_text ) );
 	}
 
@@ -235,7 +240,11 @@ class Bastion_Admin {
 		$value = Bastion_Settings::get( $key );
 		$name  = 'bastion[' . $key . ']';
 		$id    = 'bastion-' . $key;
-		echo '<div class="bastion-field bastion-field--' . esc_attr( $f['type'] ) . '">';
+		$by    = empty( $f['desc'] ) ? '' : ' aria-describedby="' . esc_attr( $id ) . '-desc"';
+		$multi = in_array( $f['type'], array( 'checks', 'roles' ), true );
+		echo $multi ? '<fieldset class="bastion-field pd-fieldset"' . $by . '>' : ''; // phpcs:ignore -- escaped above.
+		echo $multi ? '' : '<div class="bastion-field bastion-field--' . esc_attr( $f['type'] ) . '">';
+		ob_start();
 		switch ( $f['type'] ) {
 			case 'bool':
 				printf(
@@ -275,7 +284,7 @@ class Bastion_Admin {
 				printf( '<input type="%s" class="regular-text" id="%s" name="%s" value="%s" placeholder="%s">', 'email' === $f['type'] ? 'email' : 'text', esc_attr( $id ), esc_attr( $name ), esc_attr( $value ), esc_attr( 'email' === $f['type'] ? get_option( 'admin_email' ) : '' ) );
 				break;
 			case 'checks':
-				printf( '<span class="bastion-label">%s</span><div class="bastion-checks">', esc_html( $f['label'] ) );
+				printf( '<legend class="bastion-label">%s</legend><div class="bastion-checks">', esc_html( $f['label'] ) );
 				foreach ( $f['options'] as $k => $label ) {
 					printf(
 						'<label><input type="checkbox" name="%s[]" value="%s" %s> %s</label>',
@@ -288,7 +297,7 @@ class Bastion_Admin {
 				echo '</div>';
 				break;
 			case 'roles':
-				printf( '<span class="bastion-label">%s</span><div class="bastion-checks">', esc_html( $f['label'] ) );
+				printf( '<legend class="bastion-label">%s</legend><div class="bastion-checks">', esc_html( $f['label'] ) );
 				foreach ( wp_roles()->get_names() as $role => $label ) {
 					printf(
 						'<label><input type="checkbox" name="%s[]" value="%s" %s> %s</label>',
@@ -301,10 +310,13 @@ class Bastion_Admin {
 				echo '</div>';
 				break;
 		}
+		$control = ob_get_clean();
+		// Connect the help text to the field, so screen readers read it too.
+		echo $multi || ! $by ? $control : preg_replace( '/ id="' . preg_quote( esc_attr( $id ), '/' ) . '"/', '$0' . $by, $control, 1 ); // phpcs:ignore -- built from escaped parts.
 		if ( ! empty( $f['desc'] ) ) {
-			echo '<p class="description">' . esc_html( $f['desc'] ) . '</p>';
+			echo '<p class="description" id="' . esc_attr( $id ) . '-desc">' . esc_html( $f['desc'] ) . '</p>';
 		}
-		echo '</div>';
+		echo $multi ? '</fieldset>' : '</div>';
 	}
 
 	public static function form_open( $section ) {
@@ -354,14 +366,46 @@ class Bastion_Admin {
 		self::guard_post( 'bastion_save_' . $section );
 		$input  = isset( $_POST['bastion'] ) && is_array( $_POST['bastion'] ) ? $_POST['bastion'] : array(); // phpcs:ignore
 		$values = Bastion_Settings::from_request( $section, $input );
-		Bastion_Settings::update( $values );
+		if ( 'firewall' === $section ) {
+			$locked = self::would_lock_out( $values );
+			if ( $locked ) {
+				self::back( self::return_page(), $locked, true );
+			}
+		}
+		$saved   = Bastion_Settings::update( $values );
+		$dropped = Bastion_Settings::dropped( $values, $saved );
 		Bastion_Events::log( 'settings_changed', sprintf( '%s settings saved', ucfirst( $section ) ), array( 'severity' => Bastion_Events::LOW ) );
 		if ( 'firewall' === $section && ! Bastion_Settings::get( 'waf_enabled' ) ) {
 			Bastion_Firewall::remove_mu_loader();
 		} elseif ( 'firewall' === $section ) {
 			Bastion_Firewall::install_mu_loader();
 		}
+		if ( $dropped ) {
+			/* translators: %s: what was typed */
+			self::back( self::return_page(), sprintf( __( 'Saved, except for this, which Bastion could not read: %s. IP addresses look like 203.0.113.5 or 203.0.113.0/24; countries are two letters, such as KH.', 'bastion-security' ), implode( ', ', array_slice( $dropped, 0, 8 ) ) ), true );
+		}
 		self::back( self::return_page(), __( 'Settings saved.', 'bastion-security' ) );
+	}
+
+	/** Why these firewall settings would keep the person saving them out, or ''. */
+	private static function would_lock_out( array $values ) {
+		$waf    = Bastion_Waf::instance();
+		$schema = Bastion_Settings::schema();
+		$list   = function ( $key ) use ( $values, $schema ) {
+			return isset( $values[ $key ] ) ? Bastion_Settings::sanitize( $schema[ $key ], $values[ $key ] ) : (array) Bastion_Settings::get( $key );
+		};
+		if ( Bastion_IP::in_list( $waf->ip, $list( 'ip_allowlist' ) ) ) {
+			return '';
+		}
+		if ( Bastion_IP::in_list( $waf->ip, $list( 'ip_blocklist' ) ) ) {
+			/* translators: %s: IP address */
+			return sprintf( __( 'Not saved: the list of blocked addresses contains your own (%s), so this would lock you out.', 'bastion-security' ), $waf->ip );
+		}
+		if ( $waf->country() && in_array( $waf->country(), $list( 'country_block' ), true ) ) {
+			/* translators: %s: country code */
+			return sprintf( __( 'Not saved: you are in %s right now, so blocking that country would lock you out. Add your address to "Always allow" first if you really want this.', 'bastion-security' ), $waf->country() );
+		}
+		return '';
 	}
 
 	public static function post_block_ip() {

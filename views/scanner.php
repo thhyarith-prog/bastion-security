@@ -100,6 +100,10 @@ $render_issue = function ( $i, $is_ignored ) use ( $type_names ) {
 				}
 				?>
 			</p>
+			<?php $late = class_exists( 'Prasat_Hub' ) && method_exists( 'Prasat_Hub', 'cron_late' ) ? Prasat_Hub::cron_late() : 0; ?>
+			<?php if ( $late ) : ?>
+				<p class="bastion-note"><?php echo esc_html( sprintf( /* translators: %s: time, such as "3 hours" */ __( 'Scheduled tasks on this site are %s late, so automatic scans may not run. Ask your host to run wp-cron.php every 5 minutes, or start scans here yourself.', 'bastion-security' ), human_time_diff( time() - $late ) ) ); ?></p>
+			<?php endif; ?>
 		</div>
 		<div>
 			<button type="button" class="button button-primary button-hero bastion-scan__start" <?php echo $running ? 'hidden' : ''; ?>><?php esc_html_e( 'Start scan', 'bastion-security' ); ?></button>
@@ -148,6 +152,7 @@ $render_issue = function ( $i, $is_ignored ) use ( $type_names ) {
 	<section class="bastion-card">
 		<h2><?php esc_html_e( 'Quarantine', 'bastion-security' ); ?> <span class="bastion-count"><?php echo count( $quarantine ); ?></span></h2>
 		<p class="bastion-muted"><?php esc_html_e( 'Quarantined files are moved to a protected folder where they cannot run. Restore one if something stopped working.', 'bastion-security' ); ?></p>
+		<div class="bastion-table-wrap">
 		<table class="bastion-table">
 			<thead><tr><th><?php esc_html_e( 'File', 'bastion-security' ); ?></th><th><?php esc_html_e( 'Reason', 'bastion-security' ); ?></th><th><?php esc_html_e( 'When', 'bastion-security' ); ?></th><th></th></tr></thead>
 			<tbody>
@@ -157,13 +162,14 @@ $render_issue = function ( $i, $is_ignored ) use ( $type_names ) {
 					<td><?php echo esc_html( $q['reason'] ); ?></td>
 					<td><?php echo esc_html( sprintf( __( '%s ago', 'bastion-security' ), human_time_diff( $q['time'] ) ) ); ?></td>
 					<td class="actions">
-						<button type="button" class="button button-small" data-quarantine="restore"><?php esc_html_e( 'Restore', 'bastion-security' ); ?></button>
-						<button type="button" class="button button-small button-link-delete" data-quarantine="delete"><?php esc_html_e( 'Delete', 'bastion-security' ); ?></button>
+						<button type="button" class="button button-small" data-quarantine="restore"><?php esc_html_e( 'Restore', 'bastion-security' ); ?><span class="screen-reader-text"> <?php echo esc_html( $q['file'] ); ?></span></button>
+						<button type="button" class="button button-small button-link-delete" data-quarantine="delete"><?php esc_html_e( 'Delete', 'bastion-security' ); ?><span class="screen-reader-text"> <?php echo esc_html( $q['file'] ); ?></span></button>
 					</td>
 				</tr>
 			<?php endforeach; ?>
 			</tbody>
 		</table>
+		</div>
 	</section>
 <?php endif; ?>
 

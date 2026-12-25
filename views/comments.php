@@ -90,6 +90,7 @@ $modes    = array(
 		<?php if ( $top ) : ?>
 		<section class="bastion-card">
 			<h2><?php esc_html_e( 'Busiest spam senders (7 days)', 'bastion-security' ); ?></h2>
+			<div class="bastion-table-wrap">
 			<table class="bastion-table">
 				<thead><tr><th><?php esc_html_e( 'IP', 'bastion-security' ); ?></th><th><?php esc_html_e( 'Caught', 'bastion-security' ); ?></th><th><?php esc_html_e( 'Last seen', 'bastion-security' ); ?></th></tr></thead>
 				<tbody>
@@ -98,6 +99,7 @@ $modes    = array(
 				<?php endforeach; ?>
 				</tbody>
 			</table>
+			</div>
 		</section>
 		<?php endif; ?>
 	</div>

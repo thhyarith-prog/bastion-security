@@ -30,6 +30,53 @@
 		return d.innerHTML;
 	}
 
+	// Buttons stay focusable while they work ("disabled" would drop the keyboard focus).
+	function start( btn ) {
+		if ( btn.getAttribute( 'aria-busy' ) === 'true' ) {
+			return false;
+		}
+		btn.setAttribute( 'aria-busy', 'true' );
+		return true;
+	}
+	function finish( btn ) {
+		btn.removeAttribute( 'aria-busy' );
+	}
+	// Moves the focus to something that is not a control, such as a heading or a message.
+	function focusOn( el ) {
+		if ( el ) {
+			el.setAttribute( 'tabindex', '-1' );
+			el.focus();
+		}
+	}
+	// Removes a row; when the focus was in it, the next row (or the section's heading) gets it.
+	function takeAway( el ) {
+		var had = el.contains( document.activeElement );
+		var next = el.nextElementSibling || el.previousElementSibling;
+		var card = el.closest( '.bastion-card' );
+		var count = card && card.querySelector( 'h2 .bastion-count' );
+		el.remove();
+		if ( count && parseInt( count.textContent, 10 ) > 0 ) {
+			count.textContent = parseInt( count.textContent, 10 ) - 1;
+		}
+		if ( had ) {
+			var target = next && next.querySelector( 'button, a[href]' );
+			if ( target ) {
+				target.focus();
+			} else {
+				focusOn( card && card.querySelector( 'h2' ) );
+			}
+		}
+	}
+
+	// Switching the firewall off deserves a question.
+	document.addEventListener( 'submit', function ( ev ) {
+		var on = ev.target.querySelector && ev.target.querySelector( '#bastion-waf_enabled' );
+		if ( on && on.defaultChecked && ! on.checked && ! window.confirm( t.confirmWafOff ) ) {
+			ev.preventDefault();
+			ev.stopImmediatePropagation();
+		}
+	}, true );
+
 	/* ------------------------------------------------------------- scanner */
 
 	var scan = document.querySelector( '.bastion-scan' );
@@ -152,11 +199,13 @@
 		if ( action === 'repair' && ! window.confirm( t.confirmRepair ) ) {
 			return;
 		}
-		btn.disabled = true;
+		if ( ! start( btn ) ) {
+			return;
+		}
 		out.textContent = '…';
 		post( 'bastion_issue', { id: item.getAttribute( 'data-id' ), do: action } )
 			.then( function ( res ) {
-				btn.disabled = false;
+				finish( btn );
 				if ( action === 'view' ) {
 					out.textContent = '';
 					showFile( res );
@@ -165,11 +214,11 @@
 				out.textContent = res.message || '';
 				item.classList.add( 'is-done' );
 				setTimeout( function () {
-					item.remove();
+					takeAway( item );
 				}, 1200 );
 			} )
 			.catch( function ( e ) {
-				btn.disabled = false;
+				finish( btn );
 				out.textContent = e.message;
 				out.classList.add( 'is-error' );
 			} );
@@ -185,13 +234,15 @@
 		if ( action === 'delete' && ! window.confirm( t.confirmDelete ) ) {
 			return;
 		}
-		btn.disabled = true;
+		if ( ! start( btn ) ) {
+			return;
+		}
 		post( 'bastion_quarantine', { name: row.getAttribute( 'data-q' ), do: action } )
 			.then( function () {
-				row.remove();
+				takeAway( row );
 			} )
 			.catch( function ( e ) {
-				btn.disabled = false;
+				finish( btn );
 				window.alert( e.message );
 			} );
 	} );
@@ -231,10 +282,19 @@
 				'<p><button type="button" class="button" data-act="copy">' + esc( t.copy ) + '</button> ' +
 				'<button type="button" class="button" data-act="download">' + esc( t.download ) + '</button> ' +
 				'<button type="button" class="button button-primary" data-act="done">' + esc( t.done ) + '</button></p>';
+			focusOn( panel.querySelector( 'h3' ) );
 			panel.querySelector( '[data-act="copy"]' ).addEventListener( 'click', function ( e ) {
+				var byHand = function () { // No clipboard on http sites: select the codes instead.
+					window.getSelection().selectAllChildren( panel.querySelector( '.bastion-codes' ) );
+					showError( panel, t.copyManual );
+				};
+				if ( ! navigator.clipboard ) {
+					byHand();
+					return;
+				}
 				navigator.clipboard.writeText( text ).then( function () {
 					e.target.textContent = t.copied;
-				} );
+				} ).catch( byHand );
 			} );
 			panel.querySelector( '[data-act="download"]' ).addEventListener( 'click', function () {
 				var a = document.createElement( 'a' );
@@ -256,9 +316,12 @@
 			var act = btn.getAttribute( 'data-tfa' );
 
 			if ( act === 'begin' ) {
-				btn.disabled = true;
+				if ( ! start( btn ) ) {
+					return;
+				}
 				post( 'bastion_tfa_begin', {}, nonce )
 					.then( function ( res ) {
+						finish( btn );
 						var qr = '';
 						try {
 							qr = window.BastionQR.svg( res.uri, { size: 200 } );
@@ -275,17 +338,19 @@
 						panel.querySelector( '#bastion-tfa-confirm' ).focus();
 					} )
 					.catch( function ( e ) {
-						btn.disabled = false;
+						finish( btn );
 						showError( tfa, e.message );
 					} );
 			} else if ( act === 'confirm' ) {
-				btn.disabled = true;
+				if ( ! start( btn ) ) {
+					return;
+				}
 				post( 'bastion_tfa_confirm', { code: panel.querySelector( '#bastion-tfa-confirm' ).value }, nonce )
 					.then( function ( res ) {
 						showCodes( res.codes );
 					} )
 					.catch( function ( e ) {
-						btn.disabled = false;
+						finish( btn );
 						showError( panel, e.message );
 					} );
 			} else if ( act === 'cancel' ) {
@@ -347,7 +412,11 @@
 		var busy = function ( on ) {
 			[ cCheck, cApply, cEmpty ].forEach( function ( b ) {
 				if ( b ) {
-					b.disabled = on;
+					if ( on ) {
+						b.setAttribute( 'aria-disabled', 'true' );
+					} else {
+						b.removeAttribute( 'aria-disabled' );
+					}
 				}
 			} );
 			cleanup.setAttribute( 'aria-busy', on ? 'true' : 'false' );
@@ -355,6 +424,12 @@
 				cProg.hidden = ! on;
 			}
 		};
+		cleanup.addEventListener( 'click', function ( ev ) { // Busy: the buttons look off and do nothing.
+			if ( cleanup.getAttribute( 'aria-busy' ) === 'true' && ev.target.closest( 'button' ) ) {
+				ev.preventDefault();
+				ev.stopImmediatePropagation();
+			}
+		}, true );
 		var runScan = function ( apply ) {
 			var cursor = 0, scanned = 0, spam = 0;
 			busy( true );
@@ -392,6 +467,7 @@
 					if ( cEmpty && spam ) {
 						cEmpty.hidden = false;
 					}
+					focusOn( cStatus );
 				} else {
 					cStatus.textContent = fmt( t.checked, num( spam ), num( scanned ) );
 					if ( cApply ) {
@@ -433,6 +509,7 @@
 					busy( false );
 					cStatus.textContent = fmt( t.deleted, num( deleted ) );
 					cEmpty.hidden = true;
+					focusOn( cStatus );
 				} ).catch( function ( e ) {
 					busy( false );
 					cStatus.textContent = e.message;

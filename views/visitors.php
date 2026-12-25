@@ -104,7 +104,7 @@ $table = function ( $title, $rows, $label, $empty, $col_label ) {
 		}
 		$w = 100 / count( $series );
 		?>
-		<div class="bastion-chart" role="img" aria-label="<?php esc_attr_e( 'Page views and visitors per day', 'bastion-security' ); ?>">
+		<div class="bastion-chart" role="img" aria-label="<?php echo esc_attr( sprintf( /* translators: 1: number of days, 2: number of views, 3: number */ __( 'Last %1$s days: %2$s page views. Busiest day: %3$s views.', 'bastion-security' ), number_format_i18n( count( $series ) ), number_format_i18n( $total ), number_format_i18n( $max ) ) ); ?>">
 			<svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">
 				<?php foreach ( $series as $i => $d ) : ?>
 					<?php

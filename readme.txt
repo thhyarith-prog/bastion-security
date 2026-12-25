@@ -85,7 +85,7 @@ Wordfence is still stronger at:
 == Frequently Asked Questions ==
 
 = I locked myself out =
-Delete `wp-content/bastion-waf/blocks.php` to clear all blocks. To bypass the firewall completely, delete `bastion-waf-prepend.php` from the site root and `wp-content/mu-plugins/bastion-waf-loader.php`, or rename the plugin folder.
+Delete `wp-content/bastion-waf/blocks.php` to clear all blocks. To bypass the firewall completely, EMPTY the file `bastion-waf-prepend.php` in the site root (keep the empty file: PHP stops every page if it is missing) and delete `wp-content/mu-plugins/bastion-waf-loader.php`. If your site is behind Cloudflare Tunnel or another proxy, choose the matching setting under Firewall → How to get visitor IPs.
 
 = I lost my phone =
 Use one of your backup codes. Another administrator can also turn off two-factor for you from your user profile.
@@ -127,6 +127,19 @@ Bugs
 * Fixed: Apple Pay, Google Pay and "find my location" work again with security headers on.
 * Added: the activity log shows trashed and deleted posts, and how much content was deleted together with a user.
 * Improved: health checks for debug.log, PHP in uploads and PHP versions only say what was really checked; daily upkeep also runs when WP-Cron doesn't.
+
+Screens
+* Added: Bastion refuses a block list or country block that would lock you out, asks before the firewall is switched off, and names addresses or countries it could not read.
+* Improved: the header says "Firewall is off" or "Not scanned yet" instead of "Protected".
+* Improved: the scanner warns when the site's task schedule is late, because automatic scans then don't run.
+
+Shared dashboard
+* New: before "Optimize with AI" changes anything it shows the list of what will be fixed: back up and fix, only write the plan, or cancel.
+* Fixed: fixes made before a dropped connection are kept in the list with their Undo button; two clicks at once can't run it twice; Undo works without a Premium key and leaves settings alone that you changed yourself since.
+* Fixed: failed checks now say what is wrong ("Pages are not cached") instead of repeating the goal, and a late task schedule (WP-Cron) is reported.
+* Fixed: updates are still offered when GitHub is briefly busy, and for family plugins that are switched off.
+* Improved: notices from other plugins are folded into one line. Clearer keyboard focus, screen-reader names, Khmer text and phone layout (no sideways scrolling).
+* Improved: deleting the last Prasat Digital plugin also removes the Premium key and the dashboard's data.
 
 = 1.1.8 =
 * Improved: links to a plugin now open its own section of prasatdigital.com/plugins (overview cards, dashboard tiles, the health check and "Visit plugin site").

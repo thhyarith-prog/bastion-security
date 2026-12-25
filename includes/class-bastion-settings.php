@@ -97,7 +97,7 @@ class Bastion_Settings {
 			'hide_wp_version'      => array( 'section' => 'hardening', 'type' => 'bool', 'default' => true, 'label' => $t( 'Hide the WordPress version', 'bastion-security' ) ),
 			'security_headers'     => array( 'section' => 'hardening', 'type' => 'bool', 'default' => true, 'label' => $t( 'Send security headers', 'bastion-security' ), 'desc' => $t( 'X-Content-Type-Options, X-Frame-Options, Referrer-Policy, Permissions-Policy.', 'bastion-security' ) ),
 			'hsts'                 => array( 'section' => 'hardening', 'type' => 'bool', 'default' => false, 'label' => $t( 'Send HSTS (force HTTPS for 1 year)', 'bastion-security' ), 'desc' => $t( 'Only enable when the whole site, including subdomains you use, works on HTTPS.', 'bastion-security' ) ),
-			'uploads_php_block'    => array( 'section' => 'hardening', 'type' => 'bool', 'default' => true, 'label' => $t( 'Block PHP execution in the uploads folder', 'bastion-security' ), 'desc' => $t( 'Writes an .htaccess rule (Apache/LiteSpeed). On Nginx add the rule shown on the dashboard.', 'bastion-security' ) ),
+			'uploads_php_block'    => array( 'section' => 'hardening', 'type' => 'bool', 'default' => true, 'label' => $t( 'Block PHP execution in the uploads folder', 'bastion-security' ), 'desc' => $t( 'Writes an .htaccess rule (Apache/LiteSpeed). On Nginx, add the lines under "Using Nginx?" on this screen.', 'bastion-security' ) ),
 
 			// ------------------------------------------------------------- Scanner
 			'scan_schedule'        => array( 'section' => 'scanner', 'type' => 'select', 'default' => 'daily', 'label' => $t( 'Automatic scans', 'bastion-security' ), 'options' => array( 'daily' => $t( 'Daily', 'bastion-security' ), 'weekly' => $t( 'Weekly', 'bastion-security' ), 'off' => $t( 'Off', 'bastion-security' ) ) ),
@@ -215,6 +215,24 @@ class Bastion_Settings {
 			}
 		}
 		return $values;
+	}
+
+	/** What someone typed into a checked list (IP addresses, countries) that did not survive sanitize(). */
+	public static function dropped( array $typed, array $saved ) {
+		$schema = self::schema();
+		$out    = array();
+		foreach ( $typed as $key => $value ) {
+			if ( empty( $schema[ $key ]['validate'] ) || is_array( $value ) ) {
+				continue;
+			}
+			foreach ( preg_split( '/[\r\n,]+/', (string) $value ) as $line ) {
+				$line = trim( sanitize_text_field( $line ) );
+				if ( '' !== $line && ! in_array( 'country' === $schema[ $key ]['validate'] ? strtoupper( $line ) : $line, $saved[ $key ], true ) ) {
+					$out[] = '"' . $line . '"';
+				}
+			}
+		}
+		return $out;
 	}
 
 	public static function sanitize( array $field, $value ) {

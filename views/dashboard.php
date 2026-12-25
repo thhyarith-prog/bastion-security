@@ -95,7 +95,7 @@ $failing = array_filter(
 		}
 		$w   = 100 / count( $series );
 		?>
-		<div class="bastion-chart" role="img" aria-label="<?php esc_attr_e( 'Blocked attacks and failed logins per day', 'bastion-security' ); ?>">
+		<div class="bastion-chart" role="img" aria-label="<?php echo esc_attr( sprintf( /* translators: 1: number, 2: number, 3: number */ __( 'Last 14 days: %1$s blocked attacks and %2$s failed logins. Busiest day: %3$s.', 'bastion-security' ), number_format_i18n( array_sum( wp_list_pluck( $series, 'attacks' ) ) ), number_format_i18n( array_sum( wp_list_pluck( $series, 'logins' ) ) ), number_format_i18n( $max ) ) ); ?>">
 			<svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">
 				<?php foreach ( $series as $i => $d ) : ?>
 					<?php
@@ -117,6 +117,7 @@ $failing = array_filter(
 		<?php if ( ! $top ) : ?>
 			<p class="bastion-empty"><?php esc_html_e( 'No attacks recorded yet.', 'bastion-security' ); ?></p>
 		<?php else : ?>
+			<div class="bastion-table-wrap">
 			<table class="bastion-table">
 				<thead><tr><th><?php esc_html_e( 'IP', 'bastion-security' ); ?></th><th class="num"><?php esc_html_e( 'Events', 'bastion-security' ); ?></th><th><?php esc_html_e( 'Last seen', 'bastion-security' ); ?></th><th></th></tr></thead>
 				<tbody>
@@ -140,7 +141,7 @@ $failing = array_filter(
 									<?php wp_nonce_field( 'bastion_block_ip' ); ?>
 									<input type="hidden" name="action" value="bastion_block_ip"><input type="hidden" name="return" value="bastion">
 									<input type="hidden" name="ip" value="<?php echo esc_attr( $row->ip ); ?>"><input type="hidden" name="minutes" value="10080">
-									<button class="button button-small"><?php esc_html_e( 'Block 7 days', 'bastion-security' ); ?></button>
+									<button class="button button-small"><?php esc_html_e( 'Block 7 days', 'bastion-security' ); ?><span class="screen-reader-text"> <?php echo esc_html( $row->ip ); ?></span></button>
 								</form>
 							<?php endif; ?>
 						</td>
@@ -148,6 +149,7 @@ $failing = array_filter(
 				<?php endforeach; ?>
 				</tbody>
 			</table>
+			</div>
 		<?php endif; ?>
 	</section>
 </div>
@@ -165,7 +167,7 @@ $failing = array_filter(
 							<p><?php echo esc_html( $c['detail'] ); ?>
 							<?php if ( $c['fix'] ) : ?>
 								<?php if ( 0 === strpos( $c['fix'], 'http' ) ) : ?>
-									<a href="<?php echo esc_url( $c['fix'] ); ?>"><?php esc_html_e( 'Fix', 'bastion-security' ); ?> →</a>
+									<a href="<?php echo esc_url( $c['fix'] ); ?>"><?php esc_html_e( 'Fix', 'bastion-security' ); ?><span class="screen-reader-text">: <?php echo esc_html( $c['title'] ); ?></span> →</a>
 								<?php else : ?>
 									<em><?php echo esc_html( $c['fix'] ); ?></em>
 								<?php endif; ?>
@@ -173,7 +175,7 @@ $failing = array_filter(
 							</p>
 						<?php endif; ?>
 					</div>
-					<span class="screen-reader-text"><?php echo esc_html( $c['status'] ); ?></span>
+					<span class="screen-reader-text"><?php echo esc_html( 'pass' === $c['status'] ? __( 'Passed', 'bastion-security' ) : ( 'warn' === $c['status'] ? __( 'Could be better', 'bastion-security' ) : __( 'Needs fixing', 'bastion-security' ) ) ); ?></span>
 				</li>
 			<?php endforeach; ?>
 		</ul>

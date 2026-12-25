@@ -28,9 +28,9 @@ $base   = admin_url( 'admin.php?page=bastion-activity' );
 <section class="bastion-card">
 	<div class="bastion-toolbar">
 		<nav class="bastion-filter" aria-label="<?php esc_attr_e( 'Filter', 'bastion-security' ); ?>">
-			<a href="<?php echo esc_url( $base ); ?>" class="<?php echo '' === $group ? 'is-active' : ''; ?>"><?php esc_html_e( 'All', 'bastion-security' ); ?></a>
+			<a href="<?php echo esc_url( $base ); ?>" class="<?php echo '' === $group ? 'is-active' : ''; ?>"<?php echo '' === $group ? ' aria-current="page"' : ''; ?>><?php esc_html_e( 'All', 'bastion-security' ); ?></a>
 			<?php foreach ( $groups as $key => $g ) : ?>
-				<a href="<?php echo esc_url( add_query_arg( 'group', $key, $base ) ); ?>" class="<?php echo $key === $group ? 'is-active' : ''; ?>"><?php echo esc_html( $g['label'] ); ?></a>
+				<a href="<?php echo esc_url( add_query_arg( 'group', $key, $base ) ); ?>" class="<?php echo $key === $group ? 'is-active' : ''; ?>"<?php echo $key === $group ? ' aria-current="page"' : ''; ?>><?php echo esc_html( $g['label'] ); ?></a>
 			<?php endforeach; ?>
 		</nav>
 		<form method="get" class="bastion-inline-form">

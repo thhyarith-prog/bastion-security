@@ -45,6 +45,7 @@ $privileged = get_users(
 	<div>
 		<section class="bastion-card">
 			<h2><?php esc_html_e( 'Two-factor status', 'bastion-security' ); ?></h2>
+			<div class="bastion-table-wrap">
 			<table class="bastion-table">
 				<thead><tr><th><?php esc_html_e( 'User', 'bastion-security' ); ?></th><th><?php esc_html_e( 'Two-factor', 'bastion-security' ); ?></th></tr></thead>
 				<tbody>
@@ -56,6 +57,7 @@ $privileged = get_users(
 				<?php endforeach; ?>
 				</tbody>
 			</table>
+			</div>
 			<p class="description"><?php esc_html_e( 'Each user turns two-factor on from their own profile page. Administrators can turn it off for a user who lost their phone.', 'bastion-security' ); ?></p>
 		</section>
 

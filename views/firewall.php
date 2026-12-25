@@ -135,6 +135,7 @@ $method   = Bastion_Firewall::server_method();
 		<?php if ( ! $blocks ) : ?>
 			<p class="bastion-empty"><?php esc_html_e( 'No temporary blocks.', 'bastion-security' ); ?></p>
 		<?php else : ?>
+			<div class="bastion-table-wrap">
 			<table class="bastion-table">
 				<thead><tr><th><?php esc_html_e( 'IP', 'bastion-security' ); ?></th><th><?php esc_html_e( 'Reason', 'bastion-security' ); ?></th><th><?php esc_html_e( 'Ends', 'bastion-security' ); ?></th><th></th></tr></thead>
 				<tbody>
@@ -148,13 +149,14 @@ $method   = Bastion_Firewall::server_method();
 								<?php wp_nonce_field( 'bastion_unblock_ip' ); ?>
 								<input type="hidden" name="action" value="bastion_unblock_ip"><input type="hidden" name="return" value="bastion-firewall">
 								<input type="hidden" name="ip" value="<?php echo esc_attr( $b['ip'] ); ?>">
-								<button class="button button-small"><?php esc_html_e( 'Unblock', 'bastion-security' ); ?></button>
+								<button class="button button-small"><?php esc_html_e( 'Unblock', 'bastion-security' ); ?><span class="screen-reader-text"> <?php echo esc_html( $b['ip'] ); ?></span></button>
 							</form>
 						</td>
 					</tr>
 				<?php endforeach; ?>
 				</tbody>
 			</table>
+			</div>
 		<?php endif; ?>
 	</section>
 

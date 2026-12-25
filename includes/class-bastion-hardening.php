@@ -101,12 +101,34 @@ class Bastion_Hardening {
 	public static function checks() {
 		global $wpdb;
 		$checks = array();
-		$add    = function ( $id, $ok, $weight, $title, $detail, $fix = '', $warn_only = false ) use ( &$checks ) {
+		$bad    = array( // What to call a check that did not pass, so a problem never reads like good news.
+			'waf'            => __( 'The firewall is off', 'bastion-security' ),
+			'waf_extended'   => __( 'Firewall runs after WordPress', 'bastion-security' ),
+			'visitor_ip'     => __( 'Bastion can\'t tell visitors apart', 'bastion-security' ),
+			'core_update'    => __( 'WordPress needs an update', 'bastion-security' ),
+			'plugin_updates' => __( 'Plugins need updates', 'bastion-security' ),
+			'theme_updates'  => __( 'Themes need updates', 'bastion-security' ),
+			'php'            => __( 'PHP is out of date', 'bastion-security' ),
+			'https'          => __( 'The site does not use HTTPS', 'bastion-security' ),
+			'admin_2fa'      => __( 'Administrators without two-factor', 'bastion-security' ),
+			'admin_username' => __( 'There is a user called "admin"', 'bastion-security' ),
+			'xmlrpc'         => __( 'XML-RPC is open', 'bastion-security' ),
+			'registration'   => __( 'New users get too much power', 'bastion-security' ),
+			'debug_display'  => __( 'Errors are shown to visitors', 'bastion-security' ),
+			'debug_log'      => __( 'A debug.log may be public', 'bastion-security' ),
+			'file_editor'    => __( 'File editor is on', 'bastion-security' ),
+			'config_perms'   => __( 'wp-config.php can be changed by anyone on the server', 'bastion-security' ),
+			'db_prefix'      => __( 'Default database prefix', 'bastion-security' ),
+			'headers'        => __( 'Security headers are off', 'bastion-security' ),
+			'uploads_php'    => __( 'PHP can run in uploads', 'bastion-security' ),
+			'scan_recent'    => __( 'No scan in the last week', 'bastion-security' ),
+		);
+		$add    = function ( $id, $ok, $weight, $title, $detail, $fix = '', $warn_only = false ) use ( &$checks, $bad ) {
 			$checks[] = array(
 				'id'     => $id,
 				'status' => $ok ? 'pass' : ( $warn_only ? 'warn' : 'fail' ),
 				'weight' => $weight,
-				'title'  => $title,
+				'title'  => $ok || ! isset( $bad[ $id ] ) ? $title : $bad[ $id ],
 				'detail' => $detail,
 				'fix'    => $fix,
 			);
@@ -243,16 +265,16 @@ class Bastion_Hardening {
 		$serious = (int) $counts[3] + (int) $counts[4];
 		$scan    = admin_url( 'admin.php?page=bastion-scanner' );
 		$scanned = $serious || get_option( 'bastion_last_scan_completed' );
-		$out[]   = array( 'id' => 'scan_serious', 'status' => $serious ? 'fail' : ( $scanned ? 'pass' : 'warn' ), 'severity' => $serious ? 'critical' : 'medium', 'title' => $scanned ? __( 'No serious problems found by the malware scan', 'bastion-security' ) : __( 'The site has not been scanned yet', 'bastion-security' ), 'detail' => ! $scanned ? __( 'Run the first malware scan. It takes a few minutes.', 'bastion-security' ) : ( $serious ? sprintf( _n( '%d serious issue (malware, a changed core file or a vulnerable plugin) needs a look.', '%d serious issues (malware, changed core files or vulnerable plugins) need a look.', $serious, 'bastion-security' ), $serious ) : __( 'The last scan found nothing serious.', 'bastion-security' ) ), 'fix_url' => $scan, 'fix_label' => $scanned ? __( 'Review', 'bastion-security' ) : __( 'Scan', 'bastion-security' ) );
+		$out[]   = array( 'id' => 'scan_serious', 'status' => $serious ? 'fail' : ( $scanned ? 'pass' : 'warn' ), 'severity' => $serious ? 'critical' : 'medium', 'title' => $serious ? __( 'The malware scan found serious problems', 'bastion-security' ) : ( $scanned ? __( 'No serious problems found by the malware scan', 'bastion-security' ) : __( 'The site has not been scanned yet', 'bastion-security' ) ), 'detail' => ! $scanned ? __( 'Run the first malware scan. It takes a few minutes.', 'bastion-security' ) : ( $serious ? sprintf( _n( '%d serious issue (malware, a changed core file or a vulnerable plugin) needs a look.', '%d serious issues (malware, changed core files or vulnerable plugins) need a look.', $serious, 'bastion-security' ), $serious ) : __( 'The last scan found nothing serious.', 'bastion-security' ) ), 'fix_url' => $scan, 'fix_label' => $scanned ? __( 'Review', 'bastion-security' ) : __( 'Scan', 'bastion-security' ) );
 		if ( (int) $counts[2] ) {
 			$out[] = array( 'id' => 'scan_medium', 'status' => 'warn', 'severity' => 'medium', 'title' => __( 'Scan findings to review', 'bastion-security' ), 'detail' => sprintf( _n( '%d medium issue from the last scan.', '%d medium issues from the last scan.', (int) $counts[2], 'bastion-security' ), (int) $counts[2] ), 'fix_url' => $scan, 'fix_label' => __( 'Review', 'bastion-security' ) );
 		}
 		$learning = 'learning' === Bastion_Settings::get( 'waf_mode' );
-		$out[]    = array( 'id' => 'waf_mode', 'status' => $learning ? 'warn' : 'pass', 'severity' => 'medium', 'title' => __( 'Firewall blocks attacks', 'bastion-security' ), 'detail' => $learning ? __( 'The firewall is in learning mode: it only logs attacks. Switch to Protect once you have checked the log for false alarms.', 'bastion-security' ) : __( 'Attacks are blocked, not just logged.', 'bastion-security' ), 'fix_url' => admin_url( 'admin.php?page=bastion-firewall' ) );
+		$out[]    = array( 'id' => 'waf_mode', 'status' => $learning ? 'warn' : 'pass', 'severity' => 'medium', 'title' => __( 'Firewall blocks attacks', 'bastion-security' ), 'bad_title' => __( 'Firewall only watches', 'bastion-security' ), 'detail' => $learning ? __( 'The firewall is in learning mode: it only logs attacks. Switch to Protect once you have checked the log for false alarms.', 'bastion-security' ) : __( 'Attacks are blocked, not just logged.', 'bastion-security' ), 'fix_url' => admin_url( 'admin.php?page=bastion-firewall' ) );
 		$mode  = Bastion_Comments::mode();
-		$out[] = array( 'id' => 'comment_shield', 'status' => 'on' === $mode ? 'pass' : 'warn', 'severity' => 'off' === $mode ? 'medium' : 'low', 'title' => __( 'Comment spam is blocked', 'bastion-security' ), 'detail' => 'on' === $mode ? __( 'Bastion stops comment bots before anything is saved.', 'bastion-security' ) : ( 'log' === $mode ? __( 'The spam shield only watches. Turn it on to block bots.', 'bastion-security' ) : __( 'The comment spam shield is off.', 'bastion-security' ) ), 'fix_url' => admin_url( 'admin.php?page=bastion-comments' ) );
+		$out[] = array( 'id' => 'comment_shield', 'status' => 'on' === $mode ? 'pass' : 'warn', 'severity' => 'off' === $mode ? 'medium' : 'low', 'title' => __( 'Comment spam is blocked', 'bastion-security' ), 'bad_title' => __( 'Comment spam is not blocked', 'bastion-security' ), 'detail' => 'on' === $mode ? __( 'Bastion stops comment bots before anything is saved.', 'bastion-security' ) : ( 'log' === $mode ? __( 'The spam shield only watches. Turn it on to block bots.', 'bastion-security' ) : __( 'The comment spam shield is off.', 'bastion-security' ) ), 'fix_url' => admin_url( 'admin.php?page=bastion-comments' ) );
 		$waiting = Bastion_Comments::counts()['pending'];
-		$out[]   = array( 'id' => 'comment_backlog', 'status' => $waiting > 500 ? 'fail' : ( $waiting > 20 ? 'warn' : 'pass' ), 'severity' => $waiting > 500 ? 'high' : 'medium', 'title' => __( 'Comments are kept under control', 'bastion-security' ), 'detail' => $waiting > 20 ? sprintf( __( '%s comments are waiting for approval. Bastion can find the spam among them and clear it in one go.', 'bastion-security' ), number_format_i18n( $waiting ) ) : __( 'No pile of waiting comments.', 'bastion-security' ), 'fix_url' => admin_url( 'admin.php?page=bastion-comments#cleanup' ), 'fix_label' => __( 'Clean up', 'bastion-security' ) );
+		$out[]   = array( 'id' => 'comment_backlog', 'status' => $waiting > 500 ? 'fail' : ( $waiting > 20 ? 'warn' : 'pass' ), 'severity' => $waiting > 500 ? 'high' : 'medium', 'title' => __( 'Comments are kept under control', 'bastion-security' ), 'bad_title' => __( 'Comments are piling up', 'bastion-security' ), 'detail' => $waiting > 20 ? sprintf( __( '%s comments are waiting for approval. Bastion can find the spam among them and clear it in one go.', 'bastion-security' ), number_format_i18n( $waiting ) ) : __( 'No pile of waiting comments.', 'bastion-security' ), 'fix_url' => admin_url( 'admin.php?page=bastion-comments#cleanup' ), 'fix_label' => __( 'Clean up', 'bastion-security' ) );
 		return $out;
 	}
 }
