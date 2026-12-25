@@ -133,7 +133,7 @@ class Bastion_Settings {
 			'comment_autoblock'    => array( 'section' => 'comments', 'type' => 'bool', 'default' => true, 'label' => $t( 'Count blocked spam bots as attacks', 'bastion-security' ), 'desc' => $t( 'A bot that keeps trying is blocked from the whole site by the firewall\'s auto-block.', 'bastion-security' ) ),
 
 			// ------------------------------------------------------------ Visitors
-			'visitors_enabled'     => array( 'section' => 'visitors', 'type' => 'bool', 'default' => false, 'label' => $t( 'Count visitors', 'bastion-security' ) ),
+			'visitors_enabled'     => array( 'section' => 'visitors', 'type' => 'bool', 'default' => false, 'label' => $t( 'Count visitors', 'bastion-security' ), 'desc' => $t( 'Each page view sends one small extra request to your server, also when the page comes from a cache.', 'bastion-security' ) ),
 			'visitors_exclude'     => array( 'section' => 'visitors', 'type' => 'select', 'default' => 'editors', 'label' => $t( 'Don\'t count', 'bastion-security' ), 'options' => array( 'editors' => $t( 'People who can edit the site', 'bastion-security' ), 'logged_in' => $t( 'Everyone who is logged in', 'bastion-security' ), 'none' => $t( 'Nobody (count everyone)', 'bastion-security' ) ) ),
 			'visitors_respect_dnt' => array( 'section' => 'visitors', 'type' => 'bool', 'default' => true, 'label' => $t( 'Respect "Do Not Track" and Global Privacy Control', 'bastion-security' ), 'desc' => $t( 'Browsers that ask not to be tracked are not counted.', 'bastion-security' ) ),
 

@@ -24,6 +24,9 @@ $method   = Bastion_Firewall::server_method();
 			<li class="<?php echo in_array( $status, array( 'standard', 'pending', 'stuck', 'extended' ), true ) ? 'is-done' : ''; ?>"><strong><?php esc_html_e( 'Standard', 'bastion-security' ); ?></strong> — <?php esc_html_e( 'runs before every other plugin', 'bastion-security' ); ?></li>
 			<li class="<?php echo 'extended' === $status ? 'is-done' : ( 'pending' === $status ? 'is-pending' : '' ); ?>"><strong><?php esc_html_e( 'Extended', 'bastion-security' ); ?></strong> — <?php esc_html_e( 'runs before WordPress itself, and also guards PHP files that attackers request directly', 'bastion-security' ); ?></li>
 		</ol>
+		<?php if ( defined( 'WP_CACHE' ) && WP_CACHE && in_array( $status, array( 'basic', 'standard', 'pending', 'stuck' ), true ) ) : ?>
+			<p class="description"><?php esc_html_e( 'Your page cache answers before the firewall starts, so a blocked address can still read pages that are already stored. Signing in, forms, searches and everything else are blocked. Extended protection covers stored pages too.', 'bastion-security' ); ?></p>
+		<?php endif; ?>
 		<?php if ( 'disabled' === $status ) : ?>
 			<p><?php esc_html_e( 'The firewall is turned off below.', 'bastion-security' ); ?></p>
 		<?php elseif ( get_option( 'bastion_prepend_installed' ) || 'extended' === $status ) : ?>
