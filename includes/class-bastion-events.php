@@ -20,7 +20,11 @@ class Bastion_Events {
 
 	public static function init() {
 		add_action( 'user_register', array( __CLASS__, 'on_user_register' ), 20 );
-		add_action( 'delete_user', array( __CLASS__, 'on_delete_user' ) );
+		add_action( 'delete_user', array( __CLASS__, 'on_delete_user' ), 10, 2 );
+		add_action( 'deleted_user', array( __CLASS__, 'after_delete_user' ) );
+		add_action( 'wp_trash_post', array( __CLASS__, 'on_trash_post' ) );
+		add_action( 'before_delete_post', array( __CLASS__, 'on_delete_post' ) );
+		add_action( 'delete_attachment', array( __CLASS__, 'on_delete_post' ) );
 		add_action( 'set_user_role', array( __CLASS__, 'on_set_user_role' ), 10, 3 );
 		add_action( 'add_user_role', array( __CLASS__, 'on_add_user_role' ), 10, 2 );
 		add_action( 'grant_super_admin', array( __CLASS__, 'on_grant_super_admin' ) );
@@ -40,15 +44,15 @@ class Bastion_Events {
 
 	public static function log( $type, $message, array $args = array() ) {
 		global $wpdb;
-		$user = wp_get_current_user();
+		$user = function_exists( 'wp_get_current_user' ) ? wp_get_current_user() : (object) array( 'ID' => 0, 'user_login' => '' ); // Not there yet while plugins load.
 		$row  = array(
 			'created'  => isset( $args['time'] ) ? (int) $args['time'] : time(),
 			'type'     => substr( $type, 0, 40 ),
 			'severity' => isset( $args['severity'] ) ? (int) $args['severity'] : self::INFO,
 			'ip'       => isset( $args['ip'] ) ? substr( (string) $args['ip'], 0, 45 ) : self::ip(),
 			'user_id'  => isset( $args['user_id'] ) ? (int) $args['user_id'] : (int) $user->ID,
-			'username' => substr( isset( $args['username'] ) ? (string) $args['username'] : (string) $user->user_login, 0, 100 ),
-			'message'  => (string) $message,
+			'username' => Bastion_Scanner::clean_text( isset( $args['username'] ) ? $args['username'] : $user->user_login, 100 ),
+			'message'  => Bastion_Scanner::clean_text( $message, 5000 ),
 			'data'     => ! empty( $args['data'] ) ? wp_json_encode( $args['data'] ) : null,
 		);
 		$wpdb->insert( Bastion_DB::events_table(), $row ); // phpcs:ignore
@@ -133,7 +137,7 @@ class Bastion_Events {
 		return array(
 			'attacks' => array( 'label' => __( 'Firewall', 'bastion-security' ), 'types' => array_merge( self::ATTACK_TYPES, array( 'learning' ) ) ),
 			'logins'  => array( 'label' => __( 'Logins', 'bastion-security' ), 'types' => array( 'login_success', 'login_failed', 'lockout_added', 'tfa_failed', 'tfa_success', 'password_reset_limit' ) ),
-			'changes' => array( 'label' => __( 'Site changes', 'bastion-security' ), 'types' => array( 'user_created', 'user_deleted', 'role_changed', 'profile_changed', 'plugin_activated', 'plugin_deactivated', 'plugin_deleted', 'plugin_installed', 'plugin_updated', 'theme_installed', 'theme_updated', 'theme_switched', 'core_updated', 'option_changed', 'super_admin' ) ),
+			'changes' => array( 'label' => __( 'Site changes', 'bastion-security' ), 'types' => array( 'user_created', 'user_deleted', 'role_changed', 'profile_changed', 'plugin_activated', 'plugin_deactivated', 'plugin_deleted', 'plugin_installed', 'plugin_updated', 'theme_installed', 'theme_updated', 'theme_switched', 'core_updated', 'option_changed', 'super_admin', 'post_trashed', 'post_deleted' ) ),
 			'comments' => array( 'label' => __( 'Comments', 'bastion-security' ), 'types' => array( 'comment_blocked', 'comment_spam', 'comment_held', 'comment_would_block', 'spam_cleanup' ) ),
 			'security' => array( 'label' => __( 'Bastion', 'bastion-security' ), 'types' => array( 'scan_complete', 'file_quarantined', 'file_restored', 'file_auto_restored', 'file_repaired', 'tfa_enabled', 'tfa_disabled', 'settings_changed', 'ip_unblocked', 'ip_blocked_manual', 'auto_fix' ) ),
 		);
@@ -143,7 +147,8 @@ class Bastion_Events {
 	public static function daily_series( $days = 14 ) {
 		global $wpdb;
 		$table  = Bastion_DB::events_table();
-		$since  = strtotime( 'today', current_time( 'timestamp', true ) ) - ( $days - 1 ) * DAY_IN_SECONDS;
+		// Days of the site's own time zone, like the "today" numbers next to the chart.
+		$since  = Bastion_Visitors::day_start( $days - 1 );
 		$attack = self::ATTACK_TYPES;
 		$in     = implode( ',', array_fill( 0, count( $attack ), '%s' ) );
 		$sql    = "SELECT FLOOR((created - %d) / 86400) AS d,
@@ -199,9 +204,64 @@ class Bastion_Events {
 		}
 	}
 
-	public static function on_delete_user( $user_id ) {
-		$user = get_userdata( $user_id );
-		self::log( 'user_deleted', sprintf( 'User "%s" deleted', $user ? $user->user_login : '#' . $user_id ), array( 'severity' => self::LOW ) );
+	/** @var bool A user is being deleted: their posts are counted in one line instead of one line each. */
+	private static $deleting_user = false;
+
+	public static function on_delete_user( $user_id, $reassign = null ) {
+		$user  = get_userdata( $user_id );
+		$name  = $user ? $user->user_login : '#' . $user_id;
+		$items = self::content_of( $user_id );
+		$text  = sprintf( 'User "%s" deleted', $name );
+		$sev   = self::LOW;
+		if ( $items && $reassign ) {
+			$to    = get_userdata( $reassign );
+			$text .= sprintf( '; %d posts, pages and media files now belong to "%s"', $items, $to ? $to->user_login : '#' . $reassign );
+		} elseif ( $items ) {
+			$text .= sprintf( ' TOGETHER WITH %d posts, pages and media files', $items );
+			$sev   = self::HIGH;
+		}
+		self::log( 'user_deleted', $text, array( 'severity' => $sev, 'data' => array( 'items' => $items, 'reassigned_to' => (int) $reassign ) ) );
+		self::$deleting_user = true;
+	}
+
+	public static function after_delete_user() {
+		self::$deleting_user = false;
+	}
+
+	/** Number of items WordPress deletes (or hands over) together with this user. */
+	private static function content_of( $user_id ) {
+		global $wpdb;
+		$types = array();
+		foreach ( get_post_types( array(), 'objects' ) as $t ) {
+			if ( $t->delete_with_user || ( null === $t->delete_with_user && post_type_supports( $t->name, 'author' ) ) ) {
+				$types[] = $t->name;
+			}
+		}
+		if ( ! $types ) {
+			return 0;
+		}
+		$in = implode( ',', array_fill( 0, count( $types ), '%s' ) );
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_author = %d AND post_status <> 'auto-draft' AND post_type IN ($in)", array_merge( array( (int) $user_id ), $types ) ) ); // phpcs:ignore
+	}
+
+	/** Content people edit; not drafts nobody saved, revisions or internal records. */
+	private static function worth_logging( $post ) {
+		$type = $post ? get_post_type_object( $post->post_type ) : null;
+		return $type && $type->show_ui && 'auto-draft' !== $post->post_status && ! self::$deleting_user;
+	}
+
+	public static function on_trash_post( $post_id ) {
+		$post = get_post( $post_id );
+		if ( self::worth_logging( $post ) ) {
+			self::log( 'post_trashed', sprintf( 'Moved to trash: %s "%s"', $post->post_type, $post->post_title ), array( 'data' => array( 'post' => (int) $post_id ) ) );
+		}
+	}
+
+	public static function on_delete_post( $post_id ) {
+		$post = get_post( $post_id );
+		if ( self::worth_logging( $post ) ) {
+			self::log( 'post_deleted', sprintf( 'Permanently deleted: %s "%s"', $post->post_type, $post->post_title ), array( 'severity' => self::LOW, 'data' => array( 'post' => (int) $post_id ) ) );
+		}
 	}
 
 	public static function on_set_user_role( $user_id, $role, $old_roles ) {

@@ -24,8 +24,12 @@ class Bastion_Waf_Storage {
 	/** @var array|null */
 	private $blocks;
 
+	/** @var string Keeps the counters of several sites on one server apart in APCu. */
+	private $ns;
+
 	public function __construct( $dir ) {
 		$this->dir = rtrim( $dir, '/\\' );
+		$this->ns  = 'bastion:' . substr( md5( $this->dir ), 0, 8 ) . ':';
 	}
 
 	/* ------------------------------------------------------------------ files */
@@ -98,14 +102,17 @@ class Bastion_Waf_Storage {
 	 */
 	public function get_block( $ip ) {
 		$blocks = $this->get_blocks();
-		if ( ! isset( $blocks[ $ip ] ) ) {
-			return null;
+		$found  = null;
+		foreach ( array_unique( array( $ip, Bastion_IP::block_key( $ip ) ) ) as $key ) {
+			if ( ! isset( $blocks[ $key ] ) || ( ! empty( $blocks[ $key ]['until'] ) && $blocks[ $key ]['until'] < time() ) ) {
+				continue;
+			}
+			// The exact address and its /64 can both be listed: the site-wide block wins.
+			if ( ! $found || 'all' === $blocks[ $key ]['scope'] ) {
+				$found = $blocks[ $key ];
+			}
 		}
-		$b = $blocks[ $ip ];
-		if ( ! empty( $b['until'] ) && $b['until'] < time() ) {
-			return null;
-		}
-		return $b;
+		return $found;
 	}
 
 	/**
@@ -141,7 +148,7 @@ class Bastion_Waf_Storage {
 	public function remove_block( $ip ) {
 		return $this->mutate_blocks(
 			function ( $blocks ) use ( $ip ) {
-				unset( $blocks[ $ip ] );
+				unset( $blocks[ $ip ], $blocks[ Bastion_IP::block_key( $ip ) ] );
 				return $blocks;
 			}
 		);
@@ -181,6 +188,24 @@ class Bastion_Waf_Storage {
 		return $ok;
 	}
 
+	/* --------------------------------------------------- administrators' addresses */
+
+	/** Remember where an administrator works from, so another site can't get them blocked (see Bastion_Waf::auto_block). */
+	public function remember_admin( $key ) {
+		$list = $this->read_php_array( 'admins.php' );
+		if ( isset( $list[ $key ] ) && $list[ $key ] > time() - 86400 ) {
+			return;
+		}
+		$list[ $key ] = time();
+		arsort( $list );
+		$this->write_php_array( 'admins.php', array_slice( $list, 0, 50, true ) );
+	}
+
+	public function is_admin_address( $key ) {
+		$list = $this->read_php_array( 'admins.php' );
+		return isset( $list[ $key ] ) && $list[ $key ] > time() - 30 * 86400;
+	}
+
 	/* ------------------------------------------------------------ rate limits */
 
 	/**
@@ -191,7 +216,7 @@ class Bastion_Waf_Storage {
 	public function hit( $key, $window, $amount = 1 ) {
 		$window = max( 1, (int) $window );
 		$bucket = (int) floor( time() / $window );
-		$k      = 'bastion:' . $key . ':' . $bucket;
+		$k      = $this->ns . $key . ':' . $bucket;
 
 		if ( function_exists( 'apcu_enabled' ) && apcu_enabled() ) {
 			apcu_add( $k, 0, $window + 5 );
@@ -224,7 +249,7 @@ class Bastion_Waf_Storage {
 	public function reset_counter( $key, $window ) {
 		$bucket = (int) floor( time() / max( 1, (int) $window ) );
 		if ( function_exists( 'apcu_enabled' ) && apcu_enabled() ) {
-			apcu_delete( 'bastion:' . $key . ':' . $bucket );
+			apcu_delete( $this->ns . $key . ':' . $bucket );
 			return;
 		}
 		@unlink( $this->path( 'rate/' . md5( $key ) ) );
@@ -250,7 +275,7 @@ class Bastion_Waf_Storage {
 			return;
 		}
 		$this->ensure_dir();
-		$line = json_encode( $entry, JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR ) . "\n";
+		$line = json_encode( $entry, JSON_UNESCAPED_SLASHES | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE ) . "\n";
 		if ( ! is_file( $file ) ) {
 			@file_put_contents( $file, self::LOG_HEADER, LOCK_EX );
 		}

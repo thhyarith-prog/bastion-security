@@ -9,7 +9,10 @@ defined( 'ABSPATH' ) || exit;
 
 class Bastion_Admin {
 
-	const CAP = 'manage_options';
+	/** Who may use Bastion. On multisite the firewall and files belong to the whole network. */
+	public static function cap() {
+		return is_multisite() ? 'manage_network_options' : 'manage_options';
+	}
 
 	public static function init() {
 		add_action( 'admin_menu', array( __CLASS__, 'menu' ) );
@@ -20,7 +23,7 @@ class Bastion_Admin {
 		add_action( 'admin_notices', array( __CLASS__, 'notices' ) );
 		add_filter( 'plugin_action_links_' . plugin_basename( BASTION_FILE ), array( __CLASS__, 'action_links' ) );
 
-		foreach ( array( 'save', 'block_ip', 'unblock_ip', 'prepend', 'export_log', 'allow_param', 'rules', 'allow_my_ip', 'import' , 'export' ) as $a ) {
+		foreach ( array( 'save', 'block_ip', 'unblock_ip', 'prepend', 'export_log', 'allow_param', 'rules', 'allow_my_ip', 'ip_mode', 'import', 'export' ) as $a ) {
 			add_action( 'admin_post_bastion_' . $a, array( __CLASS__, 'post_' . $a ) );
 		}
 		foreach ( array( 'scan_start', 'scan_step', 'scan_stop', 'issue', 'quarantine', 'spam_scan', 'spam_empty', 'visitors_live' ) as $a ) {
@@ -49,7 +52,7 @@ class Bastion_Admin {
 		// One "Bastion Security" entry in the Prasat Digital menu; its other screens stay
 		// registered (reachable from Bastion's own tabs) but aren't listed separately.
 		foreach ( self::pages() as $slug => $title ) {
-			add_submenu_page( Prasat_Hub::SLUG, $title . ' ‹ Bastion', 'bastion' === $slug ? 'Bastion Security' . $bubble : $title, self::CAP, $slug, array( __CLASS__, 'render' ) );
+			add_submenu_page( Prasat_Hub::SLUG, $title . ' ‹ Bastion', 'bastion' === $slug ? 'Bastion Security' . $bubble : $title, self::cap(), $slug, array( __CLASS__, 'render' ) );
 		}
 	}
 
@@ -102,7 +105,7 @@ class Bastion_Admin {
 				'ajax'  => admin_url( 'admin-ajax.php' ),
 				'nonce' => wp_create_nonce( 'bastion_admin' ),
 				'i18n'  => array(
-					'confirmQuarantine' => __( 'Move this file to quarantine? If it belongs to a theme or plugin you trust, update that theme or plugin instead: the file may be needed. Should the site need it, Bastion puts it back automatically, and you can always restore it from the quarantine list.', 'bastion-security' ),
+					'confirmQuarantine' => __( 'Move this file to quarantine? If it belongs to a theme or plugin you trust, update that theme or plugin instead: the file may be needed. You can restore it from the quarantine list at any time, and if the site stops because of it, Bastion tries to put it back by itself.', 'bastion-security' ),
 					'confirmRepair'     => __( 'Replace this file with the official WordPress.org copy? The current version is kept in quarantine.', 'bastion-security' ),
 					'confirmDelete'     => __( 'Permanently delete this quarantined file? This cannot be undone.', 'bastion-security' ),
 					'confirmDisable2fa' => __( 'Turn off two-factor authentication for this account?', 'bastion-security' ),
@@ -137,8 +140,16 @@ class Bastion_Admin {
 	/* ================================================================ notices */
 
 	public static function notices() {
-		if ( ! current_user_can( self::CAP ) ) {
+		if ( ! current_user_can( self::cap() ) ) {
 			return;
+		}
+		$proxy = Bastion_Firewall::proxy_problem();
+		if ( $proxy ) {
+			echo '<div class="notice notice-warning"><p><strong>' . esc_html__( 'Bastion Security cannot tell your visitors apart.', 'bastion-security' ) . '</strong> '
+				. esc_html__( 'Your site is behind a proxy, so everyone seems to have the same address and attackers are not blocked automatically.', 'bastion-security' ) . ' '
+				. esc_html( sprintf( /* translators: %s: IP address */ __( 'With the right setting, Bastion sees you as %s.', 'bastion-security' ), $proxy['ip'] ) ) . '</p>'
+				. '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" style="margin:0 0 10px">' . wp_nonce_field( 'bastion_ip_mode', '_wpnonce', true, false )
+				. '<input type="hidden" name="action" value="bastion_ip_mode"><button class="button button-primary">' . esc_html__( 'Use the right setting', 'bastion-security' ) . '</button></form></div>';
 		}
 		$screen = get_current_screen();
 		$ours   = $screen && false !== strpos( $screen->id, 'bastion' );
@@ -161,7 +172,7 @@ class Bastion_Admin {
 	/* ================================================================ render */
 
 	public static function render() {
-		if ( ! current_user_can( self::CAP ) ) {
+		if ( ! current_user_can( self::cap() ) ) {
 			wp_die( esc_html__( 'Sorry, you are not allowed to access this page.', 'bastion-security' ) );
 		}
 		delete_transient( 'bastion_welcome' );
@@ -316,7 +327,7 @@ class Bastion_Admin {
 	/* ======================================================= form handlers */
 
 	private static function guard_post( $nonce_action ) {
-		if ( ! current_user_can( self::CAP ) ) {
+		if ( ! current_user_can( self::cap() ) ) {
 			wp_die( esc_html__( 'Not allowed.', 'bastion-security' ), 403 );
 		}
 		check_admin_referer( $nonce_action );
@@ -362,15 +373,19 @@ class Bastion_Admin {
 		if ( ! Bastion_IP::is_valid( $ip ) ) {
 			self::back( self::return_page(), __( 'That is not a valid IP address.', 'bastion-security' ), true );
 		}
-		if ( $ip === Bastion_Waf::instance()->ip ) {
+		$ip = Bastion_IP::block_key( $ip ); // For IPv6 the whole /64, which belongs to one connection.
+		if ( $ip === Bastion_Waf::instance()->key ) {
 			self::back( self::return_page(), __( 'You cannot block your own IP address.', 'bastion-security' ), true );
+		}
+		if ( Bastion_IP::is_shared( $ip, (array) Bastion_Settings::get( 'trusted_proxies' ) ) ) {
+			self::back( self::return_page(), __( 'That address belongs to a proxy or a private network. Blocking it could block every visitor.', 'bastion-security' ), true );
 		}
 		if ( 0 === $minutes ) {
 			$list   = (array) Bastion_Settings::get( 'ip_blocklist' );
 			$list[] = $ip;
 			Bastion_Settings::update( array( 'ip_blocklist' => $list ) );
 		} else {
-			Bastion_Firewall::block_ip( $ip, $minutes, $reason );
+			Bastion_Firewall::storage()->add_block( $ip, $minutes * 60, $reason );
 		}
 		Bastion_Events::log( 'ip_blocked_manual', sprintf( 'Blocked %s %s', $ip, $minutes ? sprintf( 'for %d minutes', $minutes ) : 'permanently' ), array( 'severity' => Bastion_Events::LOW ) );
 		self::back( self::return_page(), sprintf( __( '%s blocked.', 'bastion-security' ), $ip ) );
@@ -390,12 +405,27 @@ class Bastion_Admin {
 		self::guard_post( 'bastion_allow_my_ip' );
 		$ip   = Bastion_Waf::instance()->ip;
 		$list = (array) Bastion_Settings::get( 'ip_allowlist' );
+		if ( Bastion_Firewall::proxy_problem() ) {
+			self::back( self::return_page(), __( 'Everyone seems to have this address, because the site is behind a proxy: allowing it would switch the firewall off for all. Set "How to get visitor IPs" first.', 'bastion-security' ), true );
+		}
 		if ( ! in_array( $ip, $list, true ) ) {
 			$list[] = $ip;
 			Bastion_Settings::update( array( 'ip_allowlist' => $list ) );
 		}
 		Bastion_Firewall::unblock_ip( $ip );
 		self::back( self::return_page(), sprintf( __( '%s added to the allowlist.', 'bastion-security' ), $ip ) );
+	}
+
+	/** Switch to the way of reading visitor addresses that works behind this site's proxy. */
+	public static function post_ip_mode() {
+		self::guard_post( 'bastion_ip_mode' );
+		$proxy = Bastion_Firewall::proxy_problem();
+		if ( ! $proxy ) {
+			self::back( 'bastion-firewall', __( 'Bastion already sees the real address of visitors.', 'bastion-security' ) );
+		}
+		Bastion_Settings::update( array( 'ip_mode' => $proxy['mode'] ) );
+		Bastion_Events::log( 'settings_changed', sprintf( 'Visitor addresses are now read with "%s"', $proxy['mode'] ), array( 'severity' => Bastion_Events::LOW ) );
+		self::back( 'bastion-firewall', sprintf( /* translators: %s: IP address */ __( 'Done. Bastion now sees you as %s. If that is not your address, change "How to get visitor IPs" below.', 'bastion-security' ), $proxy['ip'] ) );
 	}
 
 	public static function post_prepend() {
@@ -446,7 +476,7 @@ class Bastion_Admin {
 		$allow    = array();
 		if ( isset( $_POST['exceptions'] ) ) {
 			foreach ( preg_split( '/\r?\n/', wp_unslash( $_POST['exceptions'] ) ) as $line ) { // phpcs:ignore
-				$parts = array_map( 'trim', explode( '|', sanitize_text_field( $line ) ) );
+				$parts = array_map( 'trim', explode( '|', wp_check_invalid_utf8( wp_strip_all_tags( $line ) ) ) ); // sanitize_text_field() would strip %e1%9e… from Khmer addresses.
 				if ( 3 === count( $parts ) && '' !== $parts[0] ) {
 					$allow[] = $parts;
 				}
@@ -466,13 +496,14 @@ class Bastion_Admin {
 		$args = array(
 			'group'    => isset( $_POST['group'] ) ? sanitize_key( $_POST['group'] ) : '',
 			'search'   => isset( $_POST['s'] ) ? sanitize_text_field( wp_unslash( $_POST['s'] ) ) : '',
+			'ip'       => isset( $_POST['ip'] ) ? sanitize_text_field( wp_unslash( $_POST['ip'] ) ) : '',
 			'per_page' => 500,
 		);
 		nocache_headers();
 		header( 'Content-Type: text/csv; charset=utf-8' );
 		header( 'Content-Disposition: attachment; filename=bastion-activity-' . gmdate( 'Y-m-d' ) . '.csv' );
 		$out = fopen( 'php://output', 'w' );
-		fputcsv( $out, array( 'time_utc', 'type', 'severity', 'ip', 'user', 'message', 'details' ) );
+		fputcsv( $out, array( 'time_utc', 'type', 'severity', 'ip', 'user', 'message', 'details' ), ',', '"', '\\' );
 		for ( $page = 1; $page <= 40; $page++ ) {
 			$args['page'] = $page;
 			$res          = Bastion_Events::query( $args );
@@ -485,7 +516,7 @@ class Bastion_Admin {
 					},
 					$row
 				);
-				fputcsv( $out, $row );
+				fputcsv( $out, $row, ',', '"', '\\' );
 			}
 			if ( $page >= $res['pages'] ) {
 				break;
@@ -522,7 +553,7 @@ class Bastion_Admin {
 
 	private static function guard_ajax() {
 		check_ajax_referer( 'bastion_admin', 'nonce' );
-		if ( ! current_user_can( self::CAP ) ) {
+		if ( ! current_user_can( self::cap() ) ) {
 			wp_send_json_error( array( 'message' => __( 'Not allowed.', 'bastion-security' ) ), 403 );
 		}
 	}

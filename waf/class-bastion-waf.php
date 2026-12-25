@@ -42,6 +42,12 @@ class Bastion_Waf {
 	/** @var string */
 	public $ip = '';
 
+	/** @var string What this visitor is counted and blocked under: the IP, or the /64 for IPv6. */
+	public $key = '';
+
+	/** @var bool The address belongs to a proxy, so many visitors may share it: never block it automatically. */
+	public $shared = false;
+
 	/** @var string */
 	public $request_id = '';
 
@@ -57,6 +63,22 @@ class Bastion_Waf {
 	/** @var array|null */
 	private $targets;
 
+	/** @var bool The request has more input than the firewall can check. */
+	private $truncated = false;
+
+	/** Largest JSON or form body that is read and checked. */
+	const MAX_BODY = 8388608;
+
+	/** Most values that are checked in one request. */
+	const MAX_VALUES = 20000;
+
+	/** Seconds the rules may take; only a crafted, huge request on a slow server gets there. */
+	const MAX_SECONDS = 8;
+
+	/** Long values are matched in overlapping pieces of this size. */
+	const WINDOW  = 65536;
+	const OVERLAP = 2048;
+
 	public static function instance() {
 		if ( null === self::$instance ) {
 			self::$instance = new self();
@@ -68,6 +90,8 @@ class Bastion_Waf {
 		$this->storage    = new Bastion_Waf_Storage( BASTION_WAF_DIR );
 		$this->config     = $this->storage->load_config();
 		$this->ip         = Bastion_IP::detect( $_SERVER, $this->cfg( 'ip_mode', 'auto' ), (array) $this->cfg( 'trusted_proxies', array() ) );
+		$this->key        = Bastion_IP::block_key( $this->ip );
+		$this->shared     = Bastion_IP::is_shared( $this->ip, (array) $this->cfg( 'trusted_proxies', array() ) );
 		$this->request_id = bin2hex( random_bytes( 6 ) );
 	}
 
@@ -122,14 +146,16 @@ class Bastion_Waf {
 		// 4. XML-RPC: fully disabled, or restricted (no multicall amplification, no pingbacks).
 		//    system.multicall is registered by the XML-RPC server itself, not through a filter,
 		//    so it has to be stopped here.
-		if ( preg_match( '~/xmlrpc\.php$~i', $path ) ) {
+		if ( $this->is_xmlrpc( $path ) ) {
 			$xmlrpc = $this->cfg( 'xmlrpc_mode', 'restrict' );
 			if ( 'disable' === $xmlrpc ) {
 				$this->deny( 'xmlrpc', 'XML-RPC is disabled', array( 'throttle_log' => true ) );
 			}
 			if ( 'restrict' === $xmlrpc ) {
 				$body = (string) @file_get_contents( 'php://input', false, null, 0, 1048576 );
-				if ( preg_match( '~<methodName>\s*(system\.multicall|system\.listMethods|pingback\.ping|pingback\.extensions\.getPingbacks)\s*</methodName>~i', $body, $m ) && ! $this->only_learning( 'xmlrpc', 'XML-RPC method ' . $m[1], array( 'match' => $m[1] ) ) ) {
+				// The XML parser accepts entities and spaces here, so decode first. Bastion_Login also
+				// switches these methods off inside WordPress, in case a body gets past this.
+				if ( preg_match( '~<methodName\s*>\s*(system\.multicall|system\.listMethods|pingback\.ping|pingback\.extensions\.getPingbacks)\s*</methodName\s*>~i', html_entity_decode( $body, ENT_QUOTES | ENT_HTML5, 'UTF-8' ), $m ) && ! $this->only_learning( 'xmlrpc', 'XML-RPC method ' . $m[1], array( 'match' => $m[1] ) ) ) {
 					$this->count_attack( 1 );
 					$this->deny( 'xmlrpc', 'Blocked XML-RPC method ' . $m[1], array( 'match' => $m[1] ) );
 				}
@@ -151,11 +177,11 @@ class Bastion_Waf {
 
 		// 7. Rate limiting.
 		$rpm = (int) $this->cfg( 'rate_limit_rpm', 0 );
-		if ( $rpm > 0 ) {
-			$count = $this->storage->hit( 'req:' . $this->ip, 60 );
+		if ( $rpm > 0 && ! $this->shared ) {
+			$count = $this->storage->hit( 'req:' . $this->key, 60 );
 			if ( $count > $rpm && ! $this->only_learning( 'rate_limit', 'Rate limit exceeded: ' . $count . ' requests in one minute', array( 'throttle_log' => true ) ) ) {
 				$secs = max( 60, (int) $this->cfg( 'rate_limit_seconds', 600 ) );
-				$this->storage->add_block( $this->ip, $secs, 'Rate limit exceeded (' . $count . ' requests/minute)', 'all' );
+				$this->auto_block( $secs, 'Rate limit exceeded (' . $count . ' requests/minute)' );
 				$this->deny( 'rate_limit', 'Rate limit exceeded: ' . $count . ' requests in one minute', array( 'status' => 429 ) );
 			}
 		}
@@ -175,7 +201,7 @@ class Bastion_Waf {
 		}
 
 		// 9. Attack signatures.
-		if ( $has_cookie ) {
+		if ( $has_cookie && $this->reaches_wordpress() ) {
 			$this->deferred = true; // Decide once the cookie is verified (see run_deferred).
 			return;
 		}
@@ -195,19 +221,52 @@ class Bastion_Waf {
 		}
 		$this->deferred = false;
 		if ( $is_admin ) {
+			$this->storage->remember_admin( $this->key );
 			return;
 		}
-		$this->inspect( $unfiltered_html ? array( 'xss' ) : array() );
+		$this->inspect( $unfiltered_html ? array( 'xss' ) : array(), (int) $user_id );
+	}
+
+	/**
+	 * A login cookie can only be verified by WordPress. A PHP file that is requested directly may never
+	 * load WordPress, so there a (possibly made-up) cookie must not postpone the inspection.
+	 */
+	private function reaches_wordpress() {
+		if ( defined( 'ABSPATH' ) ) {
+			return true; // Started by WordPress itself (mu-plugin or plugin).
+		}
+		$file = isset( $_SERVER['SCRIPT_FILENAME'] ) ? str_replace( '\\', '/', (string) realpath( (string) $_SERVER['SCRIPT_FILENAME'] ) ) : '';
+		$root = rtrim( str_replace( '\\', '/', (string) $this->cfg( 'root', '' ) ), '/' );
+		if ( '' === $file || '' === $root ) {
+			return (bool) preg_match( '~/(?:index|xmlrpc|wp-[\w-]+)\.php$|/wp-admin/~i', $file );
+		}
+		$real = str_replace( '\\', '/', (string) realpath( $root ) );
+		$root = '' !== $real ? $real : $root;
+		if ( 0 === strpos( $file, $root . '/' ) ) {
+			return (bool) preg_match( '~^(?:(?:index|xmlrpc|wp-[\w-]+)\.php|wp-admin/.+\.php)$~i', substr( $file, strlen( $root ) + 1 ) );
+		}
+		// WordPress in its own folder, with index.php one level up.
+		return dirname( $root ) . '/index.php' === $file;
 	}
 
 	/* ============================================================== inspection */
 
-	private function inspect( array $skip_categories ) {
+	private function inspect( array $skip_categories, $user_id = 0 ) {
 		$rules    = require __DIR__ . '/rules.php';
 		$disabled = array_flip( (array) $this->cfg( 'disabled_rules', array() ) );
 		$targets  = $this->targets();
 
+		// WordPress would read all of it, so what was not checked must not go through. Signed-in
+		// people are let through; so are API clients, whose password WordPress checks itself.
+		if ( $this->truncated && ! $user_id && ! $this->is_api_client() && ! $this->only_learning( 'waf', 'Request too large to check' ) ) {
+			$this->deny( 'waf', 'Request too large to check', array( 'status' => 413 ) );
+		}
+
+		$start = microtime( true );
 		foreach ( $rules as $id => $rule ) {
+			if ( ! $user_id && microtime( true ) - $start > self::MAX_SECONDS && ! $this->only_learning( 'waf', 'Request takes too long to check' ) ) {
+				$this->deny( 'waf', 'Request takes too long to check', array( 'status' => 413 ) );
+			}
 			if ( isset( $disabled[ $id ] ) || in_array( $rule['cat'], $skip_categories, true ) ) {
 				continue;
 			}
@@ -215,16 +274,16 @@ class Bastion_Waf {
 				if ( ! in_array( $t['src'], $rule['targets'], true ) ) {
 					continue;
 				}
-				$subject = 's' === $rule['on'] ? $t['s'] : $t['n'];
-				if ( ! preg_match( $rule['re'], $subject, $m ) ) {
-					continue;
+				$m = null;
+				foreach ( $t[ 's' === $rule['on'] ? 's' : 'n' ] as $subject ) {
+					// WordPress links back to itself (wp-login.php?redirect_to=http://localhost:8080/…)
+					// on local and staging sites: a URL pointing at this very site is not SSRF.
+					if ( self::matches( $rule['re'], $subject, $m ) && ! ( 'ssrf' === $rule['cat'] && $this->only_points_to_self( $rule['re'], $subject ) ) ) {
+						break;
+					}
+					$m = null;
 				}
-				// WordPress links back to itself (wp-login.php?redirect_to=http://localhost:8080/…)
-				// on local and staging sites: a URL pointing at this very site is not SSRF.
-				if ( 'ssrf' === $rule['cat'] && $this->only_points_to_self( $rule['re'], $subject ) ) {
-					continue;
-				}
-				if ( $this->param_allowed( $id, $t['name'] ) ) {
+				if ( ! $m || $this->param_allowed( $id, $t['src'], $t['name'] ) ) {
 					continue;
 				}
 				$ctx = array(
@@ -249,8 +308,9 @@ class Bastion_Waf {
 
 	/** True when every URL the rule matched in $subject has exactly this site's host and port. */
 	private function only_points_to_self( $re, $subject ) {
-		$host = isset( $_SERVER['HTTP_HOST'] ) ? strtolower( (string) $_SERVER['HTTP_HOST'] ) : '';
-		if ( '' === $host || ! preg_match_all( '~(?:https?|gopher|dict|ftp)://[^\s"\'<>]+~i', $subject, $all ) ) {
+		// The saved addresses of this site; the Host header can be anything a visitor likes.
+		$hosts = (array) $this->cfg( 'hosts', array() );
+		if ( ! $hosts || ! preg_match_all( '~(?:https?|gopher|dict|ftp)://[^\s"\'<>]+~i', $subject, $all ) ) {
 			return false;
 		}
 		$found = false;
@@ -264,11 +324,32 @@ class Bastion_Waf {
 				return false;
 			}
 			$target = strtolower( $p['host'] ) . ( isset( $p['port'] ) ? ':' . (int) $p['port'] : '' );
-			if ( $target !== $host ) {
+			if ( ! in_array( $target, $hosts, true ) ) {
 				return false;
 			}
 		}
 		return $found;
+	}
+
+	/** preg_match that, when PCRE gives up on a long text, tries again in smaller pieces. */
+	private static function matches( $re, $subject, &$m ) {
+		$r = @preg_match( $re, $subject, $m );
+		if ( false !== $r ) {
+			return 1 === $r;
+		}
+		for ( $i = 0, $len = strlen( $subject ); $i < $len; $i += 3584 ) {
+			if ( 1 === @preg_match( $re, substr( $subject, $i, 4096 ), $m ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** REST request with an application password: WordPress itself refuses it when the password is wrong. */
+	private function is_api_client() {
+		return ! empty( $_SERVER['PHP_AUTH_USER'] ) && ! empty( $_SERVER['PHP_AUTH_PW'] )
+			&& $this->reaches_wordpress()
+			&& ( false !== strpos( $this->path(), '/wp-json/' ) || ! empty( $_GET['rest_route'] ) );
 	}
 
 	private function inspect_uploads() {
@@ -299,15 +380,25 @@ class Bastion_Waf {
 			if ( ! isset( $f['name'] ) ) {
 				continue;
 			}
+			// name and tmp_name have the same shape, however deep the field is nested.
 			$names = (array) $f['name'];
 			$tmps  = isset( $f['tmp_name'] ) ? (array) $f['tmp_name'] : array();
+			$flat  = array();
+			array_walk_recursive(
+				$tmps,
+				function ( $tmp ) use ( &$flat ) {
+					$flat[] = (string) $tmp;
+				}
+			);
+			$i = 0;
 			array_walk_recursive(
 				$names,
-				function ( $name, $key ) use ( &$out, $tmps ) {
+				function ( $name ) use ( &$out, &$i, $flat ) {
 					$out[] = array(
 						'name' => (string) $name,
-						'tmp'  => isset( $tmps[ $key ] ) && is_string( $tmps[ $key ] ) ? $tmps[ $key ] : '',
+						'tmp'  => isset( $flat[ $i ] ) ? $flat[ $i ] : '',
 					);
+					$i++;
 				}
 			);
 		}
@@ -322,14 +413,26 @@ class Bastion_Waf {
 		$this->flatten( 'get', $_GET, '', $out, 0 );
 		$this->flatten( 'post', $_POST, '', $out, 0 );
 
-		$ctype  = isset( $_SERVER['CONTENT_TYPE'] ) ? (string) $_SERVER['CONTENT_TYPE'] : '';
-		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( $_SERVER['REQUEST_METHOD'] ) : 'GET';
-		if ( 'GET' !== $method && false !== stripos( $ctype, 'json' ) ) {
-			$raw  = (string) @file_get_contents( 'php://input', false, null, 0, 2097152 );
-			$json = json_decode( $raw, true );
+		// WordPress reads the body for every method: JSON on a GET with ?_method=POST, and form data on
+		// PUT, PATCH and DELETE, where PHP leaves $_POST empty.
+		$ctype = isset( $_SERVER['CONTENT_TYPE'] ) ? strtolower( (string) $_SERVER['CONTENT_TYPE'] ) : '';
+		$is_js = false !== strpos( $ctype, 'json' );
+		if ( $is_js || ( ! $_POST && ( '' === $ctype || false !== strpos( $ctype, 'x-www-form-urlencoded' ) || false !== strpos( $ctype, 'text/plain' ) ) ) ) {
+			$raw = (string) @file_get_contents( 'php://input', false, null, 0, self::MAX_BODY + 1 );
+			if ( strlen( $raw ) > self::MAX_BODY ) {
+				$this->truncated = true;
+				$raw             = substr( $raw, 0, self::MAX_BODY );
+			}
+			$json = '' !== $raw && ( $is_js || preg_match( '/^\s*[\[{]/', $raw ) ) ? json_decode( $raw, true ) : null;
 			if ( is_array( $json ) ) {
 				$this->flatten( 'json', $json, '', $out, 0 );
+			} elseif ( $is_js && '' !== $raw ) {
+				$out[] = $this->target( 'json', 'body', is_string( $json ) ? $json : $raw );
+			} elseif ( '' !== $raw && false === strpos( $ctype, 'text/plain' ) ) {
+				@parse_str( $raw, $form ); // phpcs:ignore -- read the same way WordPress reads it.
+				$this->flatten( 'post', $form, '', $out, 0 );
 			}
+			unset( $raw, $json );
 		}
 
 		$cookies = array();
@@ -349,11 +452,16 @@ class Bastion_Waf {
 	}
 
 	private function flatten( $src, $data, $prefix, array &$out, $depth ) {
-		if ( $depth > 10 || ! is_array( $data ) ) {
+		if ( ! is_array( $data ) ) {
+			return;
+		}
+		if ( $depth > 64 ) {
+			$this->truncated = true;
 			return;
 		}
 		foreach ( $data as $k => $v ) {
-			if ( count( $out ) > 3000 ) {
+			if ( count( $out ) >= self::MAX_VALUES ) {
+				$this->truncated = true;
 				return;
 			}
 			$k    = (string) $k;
@@ -377,13 +485,30 @@ class Bastion_Waf {
 	}
 
 	private function target( $src, $name, $value ) {
-		$n = self::normalize( substr( $value, 0, 65536 ) );
+		$n = self::normalize( $value );
+		$s = self::sql_normalize( $n );
+		// "union#x⏎select": MySQL ignores the rest of a line after # or --. Checked as well as, not
+		// instead of, the text itself.
+		$l = false === strpos( $s, "\n" ) ? $s : (string) preg_replace( '~(?:#|--(?=\s))[^\n]*\n~', ' ', $s );
 		return array(
 			'src'  => $src,
 			'name' => $name,
-			'n'    => $n,
-			's'    => self::sql_normalize( $n ),
+			'n'    => self::windows( $n ),
+			's'    => $l === $s ? self::windows( $s ) : array_merge( self::windows( $s ), self::windows( $l ) ),
 		);
+	}
+
+	/** Split a long text into overlapping pieces, so padding can't push an attack out of sight. */
+	private static function windows( $text ) {
+		$len = strlen( $text );
+		if ( $len <= self::WINDOW ) {
+			return array( $text );
+		}
+		$out = array();
+		for ( $i = 0; $i < $len; $i += self::WINDOW - self::OVERLAP ) {
+			$out[] = substr( $text, $i, self::WINDOW );
+		}
+		return $out;
 	}
 
 	/** Undo layered URL/entity encoding so obfuscated payloads match plain-text rules. */
@@ -413,17 +538,19 @@ class Bastion_Waf {
 		return (string) $n;
 	}
 
-	private function param_allowed( $rule_id, $param ) {
+	/** Exceptions name a parameter the way the log shows it (post:comment), or without its source. */
+	private function param_allowed( $rule_id, $src, $param ) {
 		$path = $this->path();
 		foreach ( (array) $this->cfg( 'param_allowlist', array() ) as $row ) {
 			if ( ! is_array( $row ) || count( $row ) < 3 ) {
 				continue;
 			}
 			list( $p, $name, $rule ) = $row;
+			$p = rawurldecode( (string) $p );
 			if ( '*' !== $p && $p !== $path && ! ( '*' === substr( $p, -1 ) && 0 === strpos( $path, rtrim( $p, '*' ) ) ) ) {
 				continue;
 			}
-			if ( '*' !== $name && $name !== $param ) {
+			if ( '*' !== $name && $name !== $src . ':' . $param && $name !== $param ) {
 				continue;
 			}
 			if ( '*' !== $rule && $rule !== $rule_id ) {
@@ -437,9 +564,20 @@ class Bastion_Waf {
 	/* ================================================================= helpers */
 
 	public function path() {
+		// Not parse_url(): it reads //xmlrpc.php as a host name and gives up on some addresses.
 		$uri  = isset( $_SERVER['REQUEST_URI'] ) ? (string) $_SERVER['REQUEST_URI'] : '/';
-		$path = parse_url( $uri, PHP_URL_PATH );
-		return is_string( $path ) && '' !== $path ? $path : '/';
+		$uri  = (string) preg_replace( '~^https?://[^/?#]*~i', '', $uri );
+		$path = rawurldecode( substr( $uri, 0, strcspn( $uri, '?#' ) ) );
+		return '/' . ltrim( (string) preg_replace( '~/{2,}~', '/', $path ), '/' );
+	}
+
+	/** File name of the PHP script the server runs, whatever the address looks like. */
+	private function script() {
+		return isset( $_SERVER['SCRIPT_NAME'] ) ? strtolower( basename( (string) $_SERVER['SCRIPT_NAME'] ) ) : '';
+	}
+
+	public function is_xmlrpc( $path ) {
+		return 'xmlrpc.php' === $this->script() || preg_match( '~/xmlrpc\.php(?:/|$)~i', $path );
 	}
 
 	public function has_auth_cookie() {
@@ -452,15 +590,15 @@ class Bastion_Waf {
 	}
 
 	public function is_login_page( $path ) {
-		return (bool) preg_match( '~/(?:wp-login|xmlrpc)\.php$~i', $path );
+		return 'wp-login.php' === $this->script() || preg_match( '~/wp-login\.php(?:/|$)~i', $path ) || $this->is_xmlrpc( $path );
 	}
 
 	public function is_login_attempt( $path ) {
 		$method = isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( $_SERVER['REQUEST_METHOD'] ) : 'GET';
-		if ( preg_match( '~/xmlrpc\.php$~i', $path ) ) {
+		if ( $this->is_xmlrpc( $path ) ) {
 			return true;
 		}
-		if ( 'POST' === $method && preg_match( '~/wp-login\.php$~i', $path ) ) {
+		if ( 'POST' === $method && $this->is_login_page( $path ) ) {
 			$action = isset( $_GET['action'] ) ? (string) $_GET['action'] : 'login';
 			return in_array( $action, array( 'login', '' ), true ) || ! empty( $_POST['pwd'] );
 		}
@@ -487,15 +625,30 @@ class Bastion_Waf {
 
 	public function count_attack( $weight ) {
 		$threshold = (int) $this->cfg( 'auto_block_threshold', 0 );
-		if ( $threshold <= 0 || 'learning' === $this->cfg( 'mode', 'block' ) ) {
+		if ( $threshold <= 0 || $this->shared || 'learning' === $this->cfg( 'mode', 'block' ) ) {
 			return;
 		}
-		$n = $this->storage->hit( 'atk:' . $this->ip, 600, $weight );
+		$n = $this->storage->hit( 'atk:' . $this->key, 600, $weight );
 		if ( $n >= $threshold && $n - $weight < $threshold ) {
 			$secs = max( 60, (int) $this->cfg( 'auto_block_seconds', 3600 ) );
-			$this->storage->add_block( $this->ip, $secs, 'Repeated attacks (' . $n . ' malicious requests in 10 min)', 'all' );
-			$this->log( 'auto_block', 'IP blocked automatically after repeated attacks', array( 'until' => time() + $secs ) );
+			if ( $this->auto_block( $secs, 'Repeated attacks (' . $n . ' malicious requests in 10 min)' ) ) {
+				$this->log( 'auto_block', 'IP blocked automatically after repeated attacks', array( 'until' => time() + $secs ) );
+			}
 		}
+	}
+
+	/**
+	 * Block this visitor from the whole site for a while. Not done for
+	 *  - proxies, because every visitor would be blocked with them, and
+	 *  - addresses an administrator works from: any page on the web can make a browser send bad
+	 *    requests here (<img src="https://site/.env">). The requests themselves are still refused.
+	 */
+	public function auto_block( $seconds, $reason ) {
+		if ( $this->shared || $this->storage->is_admin_address( $this->key ) ) {
+			return false;
+		}
+		$this->storage->add_block( $this->key, $seconds, $reason, 'all' );
+		return true;
 	}
 
 	public function log( $type, $message, array $ctx = array() ) {
@@ -532,7 +685,7 @@ class Bastion_Waf {
 		if ( ! $this->learning() ) {
 			return false;
 		}
-		if ( empty( $ctx['throttle_log'] ) || 1 === $this->storage->hit( 'lt:learn-' . $type . ':' . $this->ip, 300 ) ) {
+		if ( empty( $ctx['throttle_log'] ) || 1 === $this->storage->hit( 'lt:learn-' . $type . ':' . $this->key, 300 ) ) {
 			$ctx['cat'] = isset( $ctx['cat'] ) ? $ctx['cat'] : $type;
 			$this->log( 'learning', 'Would block: ' . $message, $ctx );
 		}
@@ -544,7 +697,7 @@ class Bastion_Waf {
 		$log = true;
 		if ( ! empty( $ctx['throttle_log'] ) ) {
 			// Repeat hits from an already-blocked IP: log at most once per 5 minutes.
-			$log = 1 === $this->storage->hit( 'lt:' . $type . ':' . $this->ip, 300 );
+			$log = 1 === $this->storage->hit( 'lt:' . $type . ':' . $this->key, 300 );
 		}
 		if ( $log ) {
 			$this->log( $type, $message, $ctx );
@@ -565,7 +718,10 @@ class Bastion_Waf {
 			|| false !== strpos( $this->path(), '/wp-json/' );
 
 		if ( ! headers_sent() ) {
-			http_response_code( $status );
+			// A full status line: after WordPress has sent its own, http_response_code() no longer has any effect.
+			$proto = isset( $_SERVER['SERVER_PROTOCOL'] ) && preg_match( '~^HTTP/[\d.]+$~', (string) $_SERVER['SERVER_PROTOCOL'] ) ? $_SERVER['SERVER_PROTOCOL'] : 'HTTP/1.1';
+			$text_of = array( 403 => 'Forbidden', 413 => 'Content Too Large', 429 => 'Too Many Requests' );
+			header( $proto . ' ' . $status . ' ' . ( isset( $text_of[ $status ] ) ? $text_of[ $status ] : 'Forbidden' ), true, $status );
 			header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0' );
 			header( 'X-Robots-Tag: noindex, nofollow' );
 			header( 'X-Content-Type-Options: nosniff' );

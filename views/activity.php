@@ -43,7 +43,7 @@ $base   = admin_url( 'admin.php?page=bastion-activity' );
 		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 			<?php wp_nonce_field( 'bastion_export_log' ); ?>
 			<input type="hidden" name="action" value="bastion_export_log">
-			<input type="hidden" name="group" value="<?php echo esc_attr( $group ); ?>"><input type="hidden" name="s" value="<?php echo esc_attr( $search ); ?>">
+			<input type="hidden" name="group" value="<?php echo esc_attr( $group ); ?>"><input type="hidden" name="s" value="<?php echo esc_attr( $search ); ?>"><input type="hidden" name="ip" value="<?php echo esc_attr( $ip ); ?>">
 			<button class="button"><?php esc_html_e( 'Export CSV', 'bastion-security' ); ?></button>
 		</form>
 	</div>

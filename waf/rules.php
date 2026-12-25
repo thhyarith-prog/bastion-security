@@ -22,7 +22,7 @@ return array(
 		'desc'    => 'SQL injection: UNION SELECT',
 		'targets' => array( 'get', 'post', 'json', 'cookie', 'uri' ),
 		'on'      => 's',
-		're'      => '~\bunion\b\s*(?:all\s+|distinct\s+)?\(?\s*select\b~',
+		're'      => '~\bunion\b\s*(?:all\b\s*|distinct\b\s*)?\(?\s*select\b~',
 	),
 	'sqli-tautology'  => array(
 		'cat'     => 'sqli',
@@ -36,7 +36,7 @@ return array(
 		'desc'    => 'SQL injection: time-based blind (SLEEP/BENCHMARK)',
 		'targets' => array( 'get', 'post', 'json', 'cookie', 'uri' ),
 		'on'      => 's',
-		're'      => '~\b(?:sleep|pg_sleep)\s*\(\s*\d+(?:\.\d+)?\s*\)|\bbenchmark\s*\(\s*\d+\s*,|\bwaitfor\s+delay\s+[\'"]~',
+		're'      => '~\b(?:sleep|pg_sleep)\s*\(\s*(?:[\d.][\d\s.+*/-]*\)|if\s*\(|case\s+when\b|\(\s*select\b)|\bbenchmark\s*\(\s*\d+\s*,|\bwaitfor\s+delay\s+[\'"]~',
 	),
 	'sqli-schema'     => array(
 		'cat'     => 'sqli',
@@ -154,7 +154,7 @@ return array(
 		'desc'    => 'OS command injection',
 		'targets' => array( 'get', 'post', 'json', 'cookie', 'ua' ),
 		'on'      => 'n',
-		're'      => '~(?:^|[;|`\n]|\$\(|&&)\s*(?:(?:wget|curl)\s+(?:-[a-z]+\s+)*https?://|(?:ba|z|k)?sh\s+-[ci]\b|nc(?:at)?\s+-[elvp]\b|cat\s+/etc/|uname\s+-a\b|rm\s+-rf\s+/|chmod\s+[0-7]{3,4}\s|/bin/(?:ba)?sh\b|python[23]?\s+-c\b|perl\s+-e\b|php\s+-r\b)|(?:[;|`]|\$\(|&&)\s*(?:whoami|id|ifconfig|uname)\s*(?:$|[;|`)&#])~m',
+		're'      => '~(?:^|[;|`\n]|\$\(|&&)\h*+(?:(?:wget|curl)\s+(?:-[a-z]+\s+)*https?://|(?:ba|z|k)?sh\s+-[ci]\b|nc(?:at)?\s+-[elvp]\b|cat\s+/etc/|uname\s+-a\b|rm\s+-rf\s+/|chmod\s+[0-7]{3,4}\s|/bin/(?:ba)?sh\b|python[23]?\s+-c\b|perl\s+-e\b|php\s+-r\b)|(?:[;|`]|\$\(|&&)\s*(?:whoami|id|ifconfig|uname)\s*(?:$|[;|`)&#])~m',
 	),
 	'rce-log4shell'   => array(
 		'cat'     => 'rce',
@@ -184,6 +184,6 @@ return array(
 		'desc'    => 'HTTP header injection (CRLF)',
 		'targets' => array( 'get', 'uri' ),
 		'on'      => 'n',
-		're'      => '~[\r\n]\s*(?:set-cookie|location|content-type|content-length)\s*:~',
+		're'      => '~[\r\n]\h*+(?:set-cookie|location|content-type|content-length)\s*:~',
 	),
 );

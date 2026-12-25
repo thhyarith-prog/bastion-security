@@ -43,6 +43,27 @@ class Bastion_Scanner {
 		return is_array( $s ) ? $s : array();
 	}
 
+	/** The state as it is in the database now; another request may have stopped or restarted the scan. */
+	private static function fresh_state() {
+		wp_cache_delete( self::STATE, 'options' );
+		return self::state();
+	}
+
+	/** File list of the running scan. A .php file with an exit guard, so no web server ever shows it. */
+	private static function queue() {
+		return self::scan_dir() . '/queue.php';
+	}
+
+	const QUEUE_HEADER = "<?php exit; ?>\n";
+
+	private static function clear_work_files() {
+		foreach ( array_merge( (array) glob( self::scan_dir() . '/*.txt' ), (array) glob( self::scan_dir() . '/*.json' ), array( self::queue() ) ) as $f ) {
+			if ( is_file( $f ) ) {
+				@unlink( $f );
+			}
+		}
+	}
+
 	private static function save( array $state ) {
 		$state['updated'] = time();
 		update_option( self::STATE, $state, false );
@@ -62,9 +83,7 @@ class Bastion_Scanner {
 			return self::state();
 		}
 		Bastion_Firewall::storage()->ensure_dir( 'scan' );
-		foreach ( (array) glob( self::scan_dir() . '/*.{txt,json}', GLOB_BRACE ) as $f ) {
-			@unlink( $f );
-		}
+		self::clear_work_files();
 		$state = array(
 			'id'          => time(),
 			'status'      => 'running',
@@ -78,6 +97,8 @@ class Bastion_Scanner {
 			'message'     => __( 'Starting scan…', 'bastion-security' ),
 			'plugins'     => array(),
 			'targets'     => array(),
+			'skipped'     => array(), // What could not be looked up: older findings about it are kept.
+			'links'       => array(), // Linked folders that were not followed.
 			'log'         => array(),
 		);
 		self::save( $state );
@@ -94,6 +115,7 @@ class Bastion_Scanner {
 		}
 		wp_clear_scheduled_hook( self::CRON );
 		delete_transient( self::LOCK );
+		self::clear_work_files();
 	}
 
 	public static function scheduled() {
@@ -119,7 +141,8 @@ class Bastion_Scanner {
 		if ( get_transient( self::LOCK ) ) {
 			return self::state();
 		}
-		set_transient( self::LOCK, 1, $seconds + 60 );
+		$token = wp_generate_password( 12, false );
+		set_transient( self::LOCK, $token, $seconds + 60 );
 		if ( function_exists( 'set_time_limit' ) ) {
 			@set_time_limit( $seconds + 60 );
 		}
@@ -139,19 +162,45 @@ class Bastion_Scanner {
 						$state['step'] = self::STEPS[ $i + 1 ];
 					}
 				}
+				// Stopped (or started anew) while this step was running: leave that alone.
+				$now = self::fresh_state();
+				if ( empty( $now['id'] ) || $now['id'] !== $state['id'] || 'running' !== $now['status'] ) {
+					return $now;
+				}
 				self::save( $state );
 			}
 		} catch ( Throwable $e ) {
+			$now = self::fresh_state();
+			if ( empty( $now['id'] ) || $now['id'] !== $state['id'] || 'running' !== $now['status'] ) {
+				return $now;
+			}
 			$state['status']  = 'failed';
 			$state['message'] = 'Scan failed: ' . $e->getMessage();
 			self::save( $state );
+		} finally {
+			if ( get_transient( self::LOCK ) === $token ) {
+				delete_transient( self::LOCK );
+			}
 		}
 
-		delete_transient( self::LOCK );
 		if ( 'running' === $state['status'] ) {
 			self::schedule_continue( 10 );
 		}
 		return $state;
+	}
+
+	/** A source could not be reached: keep earlier findings of these types about $file (a trailing * matches the rest). */
+	private static function skip( array &$state, array $types, $file ) {
+		$state['skipped'][] = array( $types, $file );
+	}
+
+	private static function was_skipped( array $state, $type, $file ) {
+		foreach ( isset( $state['skipped'] ) ? (array) $state['skipped'] : array() as $s ) {
+			if ( in_array( $type, $s[0], true ) && ( $s[1] === $file || ( '*' === substr( $s[1], -1 ) && 0 === strpos( $file, substr( $s[1], 0, -1 ) ) ) ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static function note( array &$state, $msg ) {
@@ -167,6 +216,7 @@ class Bastion_Scanner {
 		$sums = self::fetch_core_sums();
 		if ( ! $sums ) {
 			self::note( $state, __( 'Could not download core checksums from WordPress.org; core integrity is skipped this time.', 'bastion-security' ) );
+			self::skip( $state, array( 'core_modified', 'core_unknown', 'core_missing' ), '*' );
 		}
 		$state['core_ok'] = (bool) $sums;
 		return true;
@@ -212,6 +262,9 @@ class Bastion_Scanner {
 			}
 			if ( Bastion_Settings::get( 'scan_plugin_integrity' ) ) {
 				$sums = self::fetch_plugin_sums( $p['slug'], $p['version'] );
+				if ( null === $sums ) {
+					self::skip( $state, array( 'plugin_modified', 'plugin_unknown' ), 'wp-content/plugins/' . $p['slug'] . '/*' );
+				}
 				if ( $sums ) {
 					$org = true;
 					file_put_contents( self::scan_dir() . '/plugin-' . md5( $p['slug'] ) . '.json', wp_json_encode( $sums ) );
@@ -221,6 +274,9 @@ class Bastion_Scanner {
 
 			if ( Bastion_Settings::get( 'scan_abandoned' ) ) {
 				$info = self::plugin_info( $p['slug'] );
+				if ( null === $info ) {
+					self::skip( $state, array( 'plugin_closed', 'plugin_abandoned' ), 'plugin:' . $p['slug'] );
+				}
 				if ( is_array( $info ) && isset( $info['error'] ) && 'closed' === $info['error'] ) {
 					self::issue(
 						$state,
@@ -259,7 +315,86 @@ class Bastion_Scanner {
 	 * Other security tools' rule and signature files. They contain malware patterns on purpose
 	 * (to detect them), so scanning them only produces false alarms.
 	 */
-	const SIGNATURE_STORES = array( 'wp-content/wflogs/', 'wp-content/plugins/wordfence/', 'wp-content/uploads/sucuri/', 'wp-content/plugins/sucuri-scanner/', 'wp-content/plugins/ninjafirewall/', 'wp-content/nfwlog/', 'wp-content/plugins/malcare-security/', 'wp-content/mc_data/', 'wp-content/plugins/all-in-one-wp-security-and-firewall/', 'wp-content/aios/', 'wp-content/plugins/wp-cerber/', 'wp-content/plugins/better-wp-security/', 'wp-content/uploads/ithemes-security/', 'wp-content/plugins/defender-security/' );
+	const SIGNATURE_STORES = array(
+		'wordfence'                           => array( 'wp-content/wflogs/' ),
+		'sucuri-scanner'                      => array( 'wp-content/uploads/sucuri/' ),
+		'ninjafirewall'                       => array( 'wp-content/nfwlog/' ),
+		'malcare-security'                    => array( 'wp-content/mc_data/' ),
+		'all-in-one-wp-security-and-firewall' => array( 'wp-content/aios/' ),
+		'wp-cerber'                           => array(),
+		'better-wp-security'                  => array( 'wp-content/uploads/ithemes-security/' ),
+		'defender-security'                   => array(),
+	);
+
+	/** Folders that are left out, as paths from the site root; only for security tools that are installed. */
+	private static function signature_stores() {
+		$out = array();
+		foreach ( self::SIGNATURE_STORES as $slug => $folders ) {
+			if ( is_dir( WP_PLUGIN_DIR . '/' . $slug ) ) {
+				$out = array_merge( $out, array( 'wp-content/plugins/' . $slug . '/' ), $folders );
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Decide whether a file or folder is scanned. Excluded paths start at the site root
+	 * (wp-content/cache/); a single folder name (node_modules/) is excluded wherever it is. PHP files
+	 * are never left out because of a mere folder name, nor anywhere under uploads: that is where
+	 * malware would hide.
+	 *
+	 * @param string $rel Path from the site root; folders end in a slash.
+	 */
+	private static function excluded( $rel, $is_dir, array $anchored, array $names ) {
+		$exec    = ! $is_dir && preg_match( self::EXEC_EXT, $rel );
+		$uploads = 0 === strpos( $rel, self::uploads_rel() );
+		foreach ( $anchored as $ex ) {
+			if ( 0 === strpos( $rel, $ex ) ) {
+				return $uploads ? ! $is_dir && ! $exec : true;
+			}
+		}
+		if ( ! $is_dir && ! $exec ) {
+			foreach ( $names as $ex ) {
+				if ( false !== strpos( '/' . $rel, '/' . $ex ) ) {
+					return true;
+				}
+			}
+		}
+		// Bastion's own data: lists of attacks and quarantined files.
+		$own = self::rel( BASTION_WAF_DIR ) . '/';
+		return 0 === strpos( $rel, $own ) && preg_match( '~^(?:(?:quarantine|rate|scan)/|(?:config|blocks|log|admins|index)\.php$)~', substr( $rel, strlen( $own ) ) );
+	}
+
+	/** Folders to walk through: the site, plus the parts of it that are links to somewhere else. */
+	private static function roots() {
+		$roots = array( wp_normalize_path( untrailingslashit( ABSPATH ) ) );
+		$dirs  = array( WP_CONTENT_DIR, WP_PLUGIN_DIR, WPMU_PLUGIN_DIR, get_theme_root() );
+		$up    = wp_upload_dir( null, false );
+		if ( ! empty( $up['basedir'] ) ) {
+			$dirs[] = $up['basedir'];
+		}
+		foreach ( array( WP_PLUGIN_DIR, get_theme_root() ) as $d ) {
+			foreach ( (array) glob( $d . '/*', GLOB_ONLYDIR ) as $sub ) {
+				if ( is_link( $sub ) ) {
+					$dirs[] = $sub; // One linked plugin or theme.
+				}
+			}
+		}
+		foreach ( $dirs as $dir ) {
+			$dir  = wp_normalize_path( untrailingslashit( $dir ) );
+			$seen = ! is_dir( $dir );
+			foreach ( $roots as $root ) {
+				// Reached from this root, unless a link on the way stops the walk.
+				if ( $dir === $root || ( 0 === strpos( $dir, $root . '/' ) && wp_normalize_path( (string) realpath( $dir ) ) === wp_normalize_path( (string) realpath( $root ) ) . substr( $dir, strlen( $root ) ) ) ) {
+					$seen = true;
+				}
+			}
+			if ( ! $seen ) {
+				$roots[] = $dir;
+			}
+		}
+		return $roots;
+	}
 
 	/** True unless the plugin declares updates from somewhere other than WordPress.org (Update URI). */
 	public static function from_org( array $data ) {
@@ -273,38 +408,42 @@ class Bastion_Scanner {
 
 	private static function step_build( array &$state, $deadline ) {
 		self::note( $state, __( 'Listing files…', 'bastion-security' ) );
-		$queue = self::scan_dir() . '/queue.txt';
-		$fh    = fopen( $queue, 'w' );
+		$fh = fopen( self::queue(), 'w' );
 		if ( ! $fh ) {
 			throw new RuntimeException( 'Cannot write the scan queue in ' . self::scan_dir() );
 		}
-		$roots = array( wp_normalize_path( untrailingslashit( ABSPATH ) ) );
-		$wpc   = wp_normalize_path( WP_CONTENT_DIR );
-		if ( 0 !== strpos( $wpc, $roots[0] . '/' ) ) {
-			$roots[] = $wpc;
+		fwrite( $fh, self::QUEUE_HEADER );
+		$roots    = self::roots();
+		$anchored = self::signature_stores();
+		$names    = array();
+		foreach ( (array) Bastion_Settings::get( 'scan_exclude' ) as $ex ) {
+			$ex = ltrim( str_replace( '\\', '/', (string) $ex ), '/' );
+			if ( '' !== $ex && false === strpos( rtrim( $ex, '/' ), '/' ) ) {
+				$names[] = rtrim( $ex, '/' ) . '/';
+			} elseif ( '' !== $ex ) {
+				$anchored[] = $ex;
+			}
 		}
-		$exclude = array_merge(
-			(array) Bastion_Settings::get( 'scan_exclude' ),
-			array( wp_normalize_path( BASTION_WAF_DIR ) . '/' ),
-			self::SIGNATURE_STORES
-		);
 		$count = 0;
+		$links = array();
 		foreach ( $roots as $root ) {
 			try {
 				$it = new RecursiveIteratorIterator(
 					new RecursiveCallbackFilterIterator(
 						new RecursiveDirectoryIterator( $root, FilesystemIterator::SKIP_DOTS | FilesystemIterator::CURRENT_AS_FILEINFO ),
-						function ( $f ) use ( $exclude ) {
-							$path = wp_normalize_path( $f->getPathname() ) . ( $f->isDir() ? '/' : '' );
-							foreach ( $exclude as $ex ) {
-								if ( '' !== $ex && false !== strpos( $path, $ex ) ) {
-									return false;
-								}
-							}
-							if ( $f->isLink() ) {
+						function ( $f ) use ( $anchored, $names, $roots, &$links ) {
+							$path   = wp_normalize_path( $f->getPathname() );
+							$is_dir = $f->isDir();
+							if ( self::excluded( self::rel( $path ) . ( $is_dir ? '/' : '' ), $is_dir, $anchored, $names ) ) {
 								return false;
 							}
-							return $f->isDir() ? $f->isReadable() : true;
+							if ( $f->isLink() ) {
+								if ( $is_dir && ! in_array( $path, $roots, true ) ) {
+									$links[] = self::rel( $path );
+								}
+								return ! $is_dir; // A linked file is read like any other.
+							}
+							return $is_dir ? $f->isReadable() : true;
 						}
 					),
 					RecursiveIteratorIterator::LEAVES_ONLY,
@@ -314,7 +453,8 @@ class Bastion_Scanner {
 					if ( ! $file->isFile() || ! self::wanted( $file->getFilename() ) ) {
 						continue;
 					}
-					fwrite( $fh, wp_normalize_path( $file->getPathname() ) . "\n" );
+					// One file per line, so a line break in a file name must not hide the file.
+					fwrite( $fh, strtr( wp_normalize_path( $file->getPathname() ), array( '%' => '%25', "\n" => '%0A', "\r" => '%0D' ) ) . "\n" );
 					if ( ++$count >= self::MAX_FILES ) {
 						break 2;
 					}
@@ -325,6 +465,7 @@ class Bastion_Scanner {
 		}
 		fclose( $fh );
 		$state['files_total'] = $count;
+		$state['links']       = array_slice( $links, 0, 20 );
 		self::note( $state, sprintf( __( 'Scanning %s files…', 'bastion-security' ), number_format_i18n( $count ) ) );
 		return true;
 	}
@@ -338,11 +479,11 @@ class Bastion_Scanner {
 	}
 
 	private static function step_files( array &$state, $deadline ) {
-		$fh = fopen( self::scan_dir() . '/queue.txt', 'r' );
+		$fh = is_file( self::queue() ) ? fopen( self::queue(), 'r' ) : false;
 		if ( ! $fh ) {
-			return true;
+			throw new RuntimeException( 'The list of files is gone. Start the scan again.' );
 		}
-		fseek( $fh, (int) $state['cursor'] );
+		fseek( $fh, max( strlen( self::QUEUE_HEADER ), (int) $state['cursor'] ) );
 		$n = 0;
 		while ( microtime( true ) < $deadline ) {
 			$line = fgets( $fh );
@@ -350,7 +491,7 @@ class Bastion_Scanner {
 				fclose( $fh );
 				return true;
 			}
-			$abs = rtrim( $line, "\n" );
+			$abs = strtr( rtrim( $line, "\n" ), array( '%25' => '%', '%0A' => "\n", '%0D' => "\r" ) );
 			if ( '' !== $abs && is_file( $abs ) ) {
 				self::scan_file( $state, $abs );
 			}
@@ -404,7 +545,15 @@ class Bastion_Scanner {
 			list( $kind, $slug, $version, $name ) = $state['targets'][ $state['cursor'] ];
 			$state['cursor']++;
 			$state['message'] = sprintf( __( 'Checking vulnerabilities: %s', 'bastion-security' ), $name );
-			foreach ( self::vulnerabilities( $kind, $slug, $version ) as $v ) {
+			$down  = isset( $state['vuln_fails'] ) ? (int) $state['vuln_fails'] : 0;
+			$found = $down < 3 ? self::vulnerabilities( $kind, $slug, $version ) : null; // Three failures in a row: the service is down.
+			if ( null === $found ) {
+				$state['vuln_fails'] = $down + 1;
+				self::skip( $state, array( 'vuln' ), $kind . ':' . $slug );
+				continue;
+			}
+			$state['vuln_fails'] = 0;
+			foreach ( $found as $v ) {
 				$help = $v['unfixed']
 					? __( 'No fixed version exists yet. Deactivate and replace it, or keep the firewall enabled until a fix ships.', 'bastion-security' )
 					: ( $v['fixed_in'] ? sprintf( __( 'Update to version %s or later.', 'bastion-security' ), $v['fixed_in'] ) : __( 'Update to the latest version.', 'bastion-security' ) );
@@ -499,20 +648,34 @@ class Bastion_Scanner {
 	private static function step_finish( array &$state, $deadline ) {
 		global $wpdb;
 		$table = Bastion_DB::issues_table();
-		// Anything not seen in this scan has been fixed or removed.
-		$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE scan_id <> %d", $state['id'] ) ); // phpcs:ignore
+		// Anything not seen in this scan has been fixed or removed, unless its source could not be reached.
+		$gone = array();
+		$kept = 0;
+		foreach ( (array) $wpdb->get_results( $wpdb->prepare( "SELECT id, type, file FROM {$table} WHERE scan_id <> %d", $state['id'] ) ) as $r ) { // phpcs:ignore
+			if ( self::was_skipped( $state, $r->type, $r->file ) ) {
+				$kept++;
+			} else {
+				$gone[] = (int) $r->id;
+			}
+		}
+		foreach ( array_chunk( $gone, 500 ) as $ids ) {
+			$wpdb->query( "DELETE FROM {$table} WHERE id IN (" . implode( ',', $ids ) . ')' ); // phpcs:ignore -- integers only.
+		}
 
 		$new = $wpdb->get_results( $wpdb->prepare( "SELECT severity, title, file FROM {$table} WHERE status = 'open' AND first_seen >= %d AND severity >= %d ORDER BY severity DESC LIMIT 20", $state['started'], Bastion_Events::HIGH ) ); // phpcs:ignore
 		$open = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE status = 'open'" ); // phpcs:ignore
 
 		update_option( 'bastion_last_scan_completed', time(), false );
-		@unlink( self::scan_dir() . '/queue.txt' );
-		foreach ( (array) glob( self::scan_dir() . '/plugin-*.json' ) as $f ) {
-			@unlink( $f );
-		}
+		self::clear_work_files();
 		$duration = time() - $state['started'];
 		self::note( $state, sprintf( __( 'Scan complete: %1$s files in %2$s, %3$d open issues.', 'bastion-security' ), number_format_i18n( $state['files_done'] ), human_time_diff( 0, max( 1, $duration ) ), $open ) );
-		unset( $state['plugin_list'], $state['targets'] );
+		if ( ! empty( $state['skipped'] ) ) {
+			self::note( $state, $state['message'] . ' ' . __( 'Some online lookups did not answer, so earlier findings about them were kept. Scan again later.', 'bastion-security' ) );
+		}
+		if ( ! empty( $state['links'] ) ) {
+			self::note( $state, $state['message'] . ' ' . sprintf( /* translators: %s: list of folders */ __( 'Not scanned, because they are links to other folders: %s.', 'bastion-security' ), implode( ', ', $state['links'] ) ) );
+		}
+		unset( $state['plugin_list'], $state['targets'], $state['skipped'] );
 		Bastion_Events::log( 'scan_complete', $state['message'], array( 'severity' => $new ? Bastion_Events::HIGH : Bastion_Events::INFO, 'data' => array( 'files' => $state['files_done'], 'open' => $open, 'new_high' => count( $new ) ) ) );
 
 		if ( $new && Bastion_Settings::get( 'alert_scan' ) ) {
@@ -643,13 +806,16 @@ class Bastion_Scanner {
 	private static function fetch_core_sums() {
 		global $wp_version;
 		require_once ABSPATH . 'wp-admin/includes/update.php';
-		$sums = get_core_checksums( $wp_version, get_locale() );
-		if ( ! $sums && 'en_US' !== get_locale() ) {
+		// The language of the WordPress package that was installed, not the language it is shown in now.
+		global $wp_local_package;
+		$locale = $wp_local_package ? $wp_local_package : 'en_US';
+		$sums   = get_core_checksums( $wp_version, $locale );
+		if ( ! $sums && 'en_US' !== $locale ) {
 			$sums = get_core_checksums( $wp_version, 'en_US' );
 		}
 		if ( ! is_array( $sums ) ) {
-			delete_option( 'bastion_core_sums' );
-			return array();
+			self::$core_sums = null;
+			return self::core_sums(); // The ones saved by an earlier scan of the same version still hold.
 		}
 		$clean = array();
 		foreach ( $sums as $file => $md5 ) {
@@ -671,11 +837,15 @@ class Bastion_Scanner {
 		return self::$core_sums;
 	}
 
+	/** @return array|null File => checksums; empty when WordPress.org has none for this version, null when it did not answer. */
 	private static function fetch_plugin_sums( $slug, $version ) {
 		$url = sprintf( 'https://downloads.wordpress.org/plugin-checksums/%s/%s.json', rawurlencode( $slug ), rawurlencode( $version ) );
 		$res = wp_remote_get( $url, array( 'timeout' => 15 ) );
-		if ( is_wp_error( $res ) || 200 !== wp_remote_retrieve_response_code( $res ) ) {
+		if ( ! is_wp_error( $res ) && 404 === (int) wp_remote_retrieve_response_code( $res ) ) {
 			return array();
+		}
+		if ( is_wp_error( $res ) || 200 !== (int) wp_remote_retrieve_response_code( $res ) ) {
+			return null;
 		}
 		$data = json_decode( wp_remote_retrieve_body( $res ), true );
 		if ( empty( $data['files'] ) || ! is_array( $data['files'] ) ) {
@@ -723,7 +893,7 @@ class Bastion_Scanner {
 	/**
 	 * Known vulnerabilities affecting an installed version (WPVulnerability.net, free, no key).
 	 *
-	 * @return array[] id, name, severity, fixed_in, unfixed, links
+	 * @return array[]|null id, name, severity, fixed_in, unfixed, links; null when the service did not answer.
 	 */
 	public static function vulnerabilities( $kind, $slug, $version ) {
 		$cache_key = 'bastion_vuln_' . md5( $kind . $slug . $version );
@@ -733,10 +903,11 @@ class Bastion_Scanner {
 		}
 		$path = 'core' === $kind ? 'core/' . rawurlencode( $version ) : $kind . '/' . rawurlencode( $slug );
 		$res  = wp_remote_get( 'https://www.wpvulnerability.net/' . $path . '/', array( 'timeout' => 10 ) );
-		if ( is_wp_error( $res ) || 200 !== wp_remote_retrieve_response_code( $res ) ) {
-			return array();
+		$code = is_wp_error( $res ) ? 0 : (int) wp_remote_retrieve_response_code( $res );
+		$body = 200 === $code ? json_decode( wp_remote_retrieve_body( $res ), true ) : null;
+		if ( 404 !== $code && ! is_array( $body ) ) {
+			return null;
 		}
-		$body = json_decode( wp_remote_retrieve_body( $res ), true );
 		$out  = array();
 		$list = isset( $body['data']['vulnerability'] ) && is_array( $body['data']['vulnerability'] ) ? $body['data']['vulnerability'] : array();
 		foreach ( $list as $v ) {
@@ -783,6 +954,17 @@ class Bastion_Scanner {
 
 	/* ============================================================== issues */
 
+	/** Valid UTF-8, cut at a character: the database refuses a row with half a Khmer letter in it. */
+	public static function clean_text( $text, $max ) {
+		$text = wp_check_invalid_utf8( (string) $text, true );
+		return function_exists( 'mb_substr' ) ? mb_substr( $text, 0, $max, 'UTF-8' ) : wp_check_invalid_utf8( substr( $text, 0, $max ), true );
+	}
+
+	/** Files that were put back because the site needs them: path => checksum. */
+	private static function needed_files() {
+		return (array) get_option( 'bastion_needed_files', array() );
+	}
+
 	private static function issue( array &$state, $type, $severity, $file, $title, array $details = array(), $hash = '' ) {
 		global $wpdb;
 		$table = Bastion_DB::issues_table();
@@ -792,32 +974,36 @@ class Bastion_Scanner {
 		$data  = array(
 			'type'      => $type,
 			'severity'  => (int) $severity,
-			'file'      => substr( $file, 0, 1024 ),
-			'title'     => substr( wp_strip_all_tags( $title ), 0, 255 ),
+			'file'      => self::clean_text( $file, 1024 ),
+			'title'     => self::clean_text( wp_strip_all_tags( $title ), 255 ),
 			'details'   => wp_json_encode( $details ),
 			'last_seen' => $now,
 			'scan_id'   => (int) $state['id'],
 		);
+		$needed = self::needed_files();
+		$needed = $hash && isset( $needed[ $file ] ) && $needed[ $file ] === $hash; // Quarantining it again would crash the site again.
 		if ( $row ) {
 			// Ignored issues stay ignored unless the file changed since.
 			if ( 'ignored' === $row->status && $hash && $row->file_hash !== $hash ) {
-				$data['status'] = 'open';
+				$data['status']     = 'open';
+				$data['first_seen'] = $now; // A new problem, so it is in the alert email too.
+				$state['found']++;
 			}
 			// Found again after being fixed (e.g. a backdoor re-uploaded): it is a live problem.
 			if ( 'resolved' === $row->status ) {
-				$data['status']     = 'open';
+				$data['status']     = $needed ? 'ignored' : 'open';
 				$data['first_seen'] = $now;
-				$state['found']++;
+				$state['found']    += $needed ? 0 : 1;
 			}
 			$data['file_hash'] = $hash ? $hash : $row->file_hash;
 			$wpdb->update( $table, $data, array( 'id' => $row->id ) ); // phpcs:ignore
 		} else {
 			$data['issue_key']  = $key;
-			$data['status']     = 'open';
+			$data['status']     = $needed ? 'ignored' : 'open';
 			$data['file_hash']  = $hash;
 			$data['first_seen'] = $now;
 			$wpdb->insert( $table, $data ); // phpcs:ignore
-			$state['found']++;
+			$state['found'] += $needed ? 0 : 1;
 		}
 	}
 
@@ -926,10 +1112,27 @@ class Bastion_Scanner {
 		);
 	}
 
+	/**
+	 * True for files the site cannot run without: WordPress itself, wp-config.php, the server
+	 * settings and Bastion. If one of those were moved away, Bastion could not even start to put it back.
+	 */
 	private static function protected_file( $path ) {
-		$base = basename( $path );
-		return in_array( $base, array( 'wp-config.php', 'wp-settings.php', 'wp-load.php', 'wp-blog-header.php', 'index.php' ), true ) && dirname( wp_normalize_path( $path ) ) . '/' === wp_normalize_path( ABSPATH )
-			|| 0 === strpos( wp_normalize_path( $path ), wp_normalize_path( BASTION_DIR ) );
+		$path = wp_normalize_path( $path );
+		$rel  = self::rel( $path );
+		$base = strtolower( basename( $path ) );
+		$sums = self::core_sums();
+		if ( 'wp-config.php' === $base || in_array( $base, array( '.htaccess', '.user.ini', 'php.ini' ), true ) || isset( $sums[ $rel ] ) ) {
+			return true;
+		}
+		if ( ! $sums && preg_match( '~^(?:wp-admin/|wp-includes/|index\.php$|xmlrpc\.php$|wp-[\w-]+\.php$)~', $rel ) ) {
+			return true; // No official file list at hand: assume it belongs to WordPress.
+		}
+		return 0 === strpos( $path, wp_normalize_path( BASTION_DIR ) );
+	}
+
+	/** Can this finding's file be moved to the quarantine? */
+	public static function can_quarantine( $issue ) {
+		return in_array( $issue->type, array( 'malware', 'core_unknown', 'plugin_unknown', 'php_in_uploads' ), true ) && ! self::protected_file( self::abs_path( $issue->file ) );
 	}
 
 	/** Move a file to the quarantine (restorable) instead of deleting it. */
@@ -944,9 +1147,9 @@ class Bastion_Scanner {
 			return true;
 		}
 		if ( self::protected_file( $path ) ) {
-			return new WP_Error( 'bastion_protected', __( 'This file is essential to WordPress. Use "Restore original" instead of quarantine.', 'bastion-security' ) );
+			return new WP_Error( 'bastion_protected', __( 'The site cannot run without this file, so it is not moved. Use "Restore original" if it is offered, or edit the file and remove only the suspicious lines.', 'bastion-security' ) );
 		}
-		$res = self::move_to_quarantine( $path, $issue->file, $issue->title );
+		$res = self::move_to_quarantine( $path, $issue->file, $issue->title, $issue );
 		if ( is_wp_error( $res ) ) {
 			return $res;
 		}
@@ -955,7 +1158,7 @@ class Bastion_Scanner {
 		return true;
 	}
 
-	private static function move_to_quarantine( $path, $rel, $reason ) {
+	private static function move_to_quarantine( $path, $rel, $reason, $issue = null ) {
 		$storage = Bastion_Firewall::storage();
 		$storage->ensure_dir( 'quarantine' );
 		$name = gmdate( 'Ymd-His' ) . '-' . substr( md5( $rel . microtime() ), 0, 8 ) . '.q';
@@ -973,6 +1176,8 @@ class Bastion_Scanner {
 			'time'   => time(),
 			'size'   => filesize( $dest ),
 			'user'   => wp_get_current_user()->user_login,
+			'type'   => $issue ? (string) $issue->type : '',
+			'sev'    => $issue ? (int) $issue->severity : 0,
 		);
 		$storage->write_php_array( 'quarantine/manifest.php', $index );
 		return $name;
@@ -997,11 +1202,20 @@ class Bastion_Scanner {
 			return new WP_Error( 'bastion_unknown', __( 'Unknown quarantine item.', 'bastion-security' ) );
 		}
 		$dest = self::abs_path( $index[ $name ]['file'] );
+		$swapped = '';
 		if ( file_exists( $dest ) ) {
-			return new WP_Error( 'bastion_exists', __( 'A file already exists at the original location.', 'bastion-security' ) );
+			// Usually the official copy from "Restore original": keep it in the quarantine in turn.
+			$swapped = is_file( $dest ) ? self::move_to_quarantine( $dest, $index[ $name ]['file'], __( 'Replaced when an earlier copy was restored', 'bastion-security' ) ) : new WP_Error( 'bastion_exists', __( 'A folder now has the name of this file.', 'bastion-security' ) );
+			if ( is_wp_error( $swapped ) ) {
+				return $swapped;
+			}
+			$index = $storage->read_php_array( 'quarantine/manifest.php' );
 		}
 		wp_mkdir_p( dirname( $dest ) );
 		if ( ! @rename( $storage->path( 'quarantine/' . $name ), $dest ) ) {
+			if ( $swapped ) {
+				@copy( $storage->path( 'quarantine/' . $swapped ), $dest );
+			}
 			return new WP_Error( 'bastion_move_failed', __( 'Could not restore the file.', 'bastion-security' ) );
 		}
 		@chmod( $dest, 0644 );
@@ -1025,15 +1239,33 @@ class Bastion_Scanner {
 		if ( ! in_array( (int) $error['type'], array( E_ERROR, E_CORE_ERROR, E_COMPILE_ERROR ), true ) ) {
 			return false;
 		}
-		if ( ! preg_match( "/Failed opening required '([^']+)'/", (string) $error['message'], $m ) ) {
+		$path   = '';
+		$symbol = '';
+		if ( preg_match( "/Failed opening required '([^']+)'/", (string) $error['message'], $m ) ) {
+			$path = self::resolve_dots( wp_normalize_path( $m[1] ) );
+		} elseif ( preg_match( '/(?:Class|Interface|Trait) "([^"]+)" not found|Call to undefined function ([\w\\\\]+)\(/', (string) $error['message'], $m ) ) {
+			// Loaded with include or an autoloader: PHP only notices when the code is used.
+			$name   = preg_replace( '~^.*\\\\~', '', isset( $m[2] ) ? $m[2] : $m[1] );
+			$symbol = ( isset( $m[2] ) ? '~\bfunction\s+&?\s*' : '~\b(?:class|interface|trait|enum)\s+' ) . preg_quote( $name, '~' ) . '\b~i';
+		} else {
 			return false;
 		}
 		$done = true;
 		try {
-			$missing = wp_normalize_path( $m[1] );
-			foreach ( Bastion_Firewall::storage()->read_php_array( 'quarantine/manifest.php' ) as $name => $item ) {
-				if ( isset( $item['file'] ) && self::abs_path( $item['file'] ) === $missing && ! file_exists( $missing ) ) {
+			$storage = Bastion_Firewall::storage();
+			foreach ( $storage->read_php_array( 'quarantine/manifest.php' ) as $name => $item ) {
+				if ( ! isset( $item['file'] ) || file_exists( self::abs_path( $item['file'] ) ) ) {
+					continue;
+				}
+				// Certain malware stays where it is, even if injected code elsewhere asks for it.
+				if ( ( isset( $item['sev'] ) && $item['sev'] >= Bastion_Events::CRITICAL ) || ( isset( $item['type'] ) && 'php_in_uploads' === $item['type'] ) ) {
+					continue;
+				}
+				if ( $path ? self::resolve_dots( self::abs_path( $item['file'] ) ) === $path : preg_match( $symbol, (string) @file_get_contents( $storage->path( 'quarantine/' . $name ) ) ) ) {
 					if ( true === self::restore_quarantined( $name ) ) {
+						$needed                  = self::needed_files();
+						$needed[ $item['file'] ] = md5_file( self::abs_path( $item['file'] ) );
+						update_option( 'bastion_needed_files', $needed, false );
 						Bastion_Events::log(
 							'file_auto_restored',
 							'Put ' . $item['file'] . ' back automatically: the site needs it to run. Check it with the scanner, or update its theme or plugin.',
@@ -1048,6 +1280,19 @@ class Bastion_Scanner {
 			return false;
 		}
 		return false;
+	}
+
+	/** /a/b/../c.php => /a/c.php, for files that need not exist. */
+	private static function resolve_dots( $path ) {
+		$out = array();
+		foreach ( explode( '/', $path ) as $part ) {
+			if ( '..' === $part ) {
+				array_pop( $out );
+			} elseif ( '.' !== $part ) {
+				$out[] = $part;
+			}
+		}
+		return implode( '/', $out );
 	}
 
 	public static function delete_quarantined( $name ) {
@@ -1079,7 +1324,7 @@ class Bastion_Scanner {
 				return new WP_Error( 'bastion_not_repairable', __( 'Unknown plugin file.', 'bastion-security' ) );
 			}
 			$version = isset( $issue->details['version'] ) ? $issue->details['version'] : '';
-			$sums    = self::fetch_plugin_sums( $m[1], $version );
+			$sums    = (array) self::fetch_plugin_sums( $m[1], $version );
 			$valid   = isset( $sums[ $m[2] ] ) ? (array) $sums[ $m[2] ] : array();
 			$urls    = array(
 				sprintf( 'https://plugins.svn.wordpress.org/%s/tags/%s/%s', rawurlencode( $m[1] ), rawurlencode( $version ), str_replace( '%2F', '/', rawurlencode( $m[2] ) ) ),

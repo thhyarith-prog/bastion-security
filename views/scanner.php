@@ -64,7 +64,7 @@ $render_issue = function ( $i, $is_ignored ) use ( $type_names ) {
 			<?php if ( ! empty( $d['repairable'] ) ) : ?>
 				<button type="button" class="button button-small button-primary" data-issue="repair"><?php esc_html_e( 'Restore original', 'bastion-security' ); ?></button>
 			<?php endif; ?>
-			<?php if ( $is_file && in_array( $i->type, array( 'malware', 'core_unknown', 'plugin_unknown', 'php_in_uploads' ), true ) ) : ?>
+			<?php if ( $is_file && Bastion_Scanner::can_quarantine( $i ) ) : ?>
 				<button type="button" class="button button-small" data-issue="quarantine"><?php esc_html_e( 'Quarantine', 'bastion-security' ); ?></button>
 			<?php endif; ?>
 			<?php if ( 'vuln' === $i->type || 'plugin_closed' === $i->type || 'plugin_abandoned' === $i->type ) : ?>

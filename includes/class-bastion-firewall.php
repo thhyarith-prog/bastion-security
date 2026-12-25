@@ -55,8 +55,42 @@ class Bastion_Firewall {
 			'rate_limit_seconds'   => (int) $s['rate_limit_minutes'] * 60,
 			'disabled_rules'       => array_values( (array) $s['disabled_rules'] ),
 			'param_allowlist'      => array_values( (array) $s['param_allowlist'] ),
+			'root'                 => wp_normalize_path( ABSPATH ),
+			'hosts'                => self::own_hosts(),
 			'generated'            => time(),
 		);
+	}
+
+	/** This site's own host names (with port, if any). */
+	private static function own_hosts() {
+		$hosts = array();
+		foreach ( array( home_url(), site_url() ) as $url ) {
+			$p = wp_parse_url( $url );
+			if ( ! empty( $p['host'] ) ) {
+				$hosts[] = strtolower( $p['host'] ) . ( isset( $p['port'] ) ? ':' . (int) $p['port'] : '' );
+			}
+		}
+		return array_values( array_unique( $hosts ) );
+	}
+
+	/**
+	 * When visitors reach the site through a proxy Bastion was not told about, they all share one
+	 * address. Returns the "How to get visitor IPs" mode that would fix it and the address it gives
+	 * for this visitor, or null when all is well.
+	 */
+	public static function proxy_problem() {
+		$waf = self::waf();
+		if ( ! $waf->shared || ! $waf->enabled() ) {
+			return null;
+		}
+		$trusted = (array) Bastion_Settings::get( 'trusted_proxies' );
+		foreach ( array( 'cloudflare', 'x_real_ip', 'x_forwarded_for' ) as $mode ) {
+			$ip = Bastion_IP::detect( $_SERVER, $mode, $trusted );
+			if ( $ip !== $waf->ip && ! Bastion_IP::is_shared( $ip, $trusted ) ) {
+				return array( 'mode' => $mode, 'ip' => $ip );
+			}
+		}
+		return null;
 	}
 
 	public static function write_config() {
@@ -89,7 +123,7 @@ class Bastion_Firewall {
 			. "if ( ! defined( 'BASTION_WAF_DIR' ) ) {\n\tdefine( 'BASTION_WAF_DIR', WP_CONTENT_DIR . '/bastion-waf' );\n}\n"
 			. "define( 'BASTION_WAF_MU', true );\n"
 			. '$bastion_waf_bootstrap = ' . var_export( $bootstrap, true ) . ";\n"
-			. "if ( is_file( \$bastion_waf_bootstrap ) ) {\n\tinclude_once \$bastion_waf_bootstrap;\n}\nunset( \$bastion_waf_bootstrap );\n";
+			. "if ( is_file( \$bastion_waf_bootstrap ) ) {\n\tinclude_once \$bastion_waf_bootstrap;\n\t// Puts a quarantined file back when the site turns out to need it, even if another plugin crashes first.\n\t@include_once dirname( \$bastion_waf_bootstrap, 2 ) . '/includes/rescue.php';\n}\nunset( \$bastion_waf_bootstrap );\n";
 		return false !== @file_put_contents( $dir . '/' . self::MU_FILE, $code );
 	}
 
@@ -168,13 +202,7 @@ class Bastion_Firewall {
 		if ( '' !== $current && realpath( $current ) !== realpath( $ours ) ) {
 			return new WP_Error( 'bastion_prepend_taken', sprintf( __( 'Another tool already uses auto_prepend_file (%s). Remove it first (for example another firewall plugin).', 'bastion-security' ), $current ) );
 		}
-		$bootstrap = BASTION_DIR . 'waf/bootstrap.php';
-		$code      = "<?php\n// Bastion Security firewall. Loaded before WordPress via auto_prepend_file.\n// To disable in an emergency, delete this file.\n"
-			. 'if ( is_file( ' . var_export( $bootstrap, true ) . " ) ) {\n"
-			. "\tif ( ! defined( 'BASTION_WAF_DIR' ) ) {\n\t\tdefine( 'BASTION_WAF_DIR', " . var_export( BASTION_WAF_DIR, true ) . " );\n\t}\n"
-			. "\tdefine( 'BASTION_WAF_PREPENDED', true );\n"
-			. "\tinclude_once " . var_export( $bootstrap, true ) . ";\n}\n";
-		if ( false === @file_put_contents( $ours, $code ) ) {
+		if ( ! self::write_prepend_file() ) {
 			return new WP_Error( 'bastion_prepend_write', __( 'Could not write the firewall file to the site root. Check file permissions.', 'bastion-security' ) );
 		}
 
@@ -191,6 +219,19 @@ class Bastion_Firewall {
 				'<IfModule lsapi_module>',
 				'php_value auto_prepend_file ' . self::quote( $ours ),
 				'</IfModule>',
+				'<IfModule LiteSpeed>',
+				'php_value auto_prepend_file ' . self::quote( $ours ),
+				'</IfModule>',
+				// The settings file of the other method shows the server path when opened in a browser.
+				'<Files ".user.ini">',
+				'<IfModule mod_authz_core.c>',
+				'Require all denied',
+				'</IfModule>',
+				'<IfModule !mod_authz_core.c>',
+				'Order allow,deny',
+				'Deny from all',
+				'</IfModule>',
+				'</Files>',
 			);
 			$ok = self::write_block( ABSPATH . '.htaccess', '# ', $lines );
 		} else {
@@ -208,12 +249,26 @@ class Bastion_Firewall {
 		return true;
 	}
 
-	public static function uninstall_prepend() {
+	/** Write (or refresh) the file PHP loads before WordPress. */
+	public static function write_prepend_file() {
+		$bootstrap = BASTION_DIR . 'waf/bootstrap.php';
+		$code      = "<?php\n// Bastion Security firewall. Loaded before WordPress via auto_prepend_file.\n// To switch it off in an emergency, EMPTY this file. Do not delete it: PHP is told to load it for\n// every page, so the whole site would stop with an error.\n"
+			. 'if ( is_file( ' . var_export( $bootstrap, true ) . " ) ) {\n"
+			. "\tif ( ! defined( 'BASTION_WAF_DIR' ) ) {\n\t\tdefine( 'BASTION_WAF_DIR', " . var_export( BASTION_WAF_DIR, true ) . " );\n\t}\n"
+			. "\tdefine( 'BASTION_WAF_PREPENDED', true );\n"
+			. "\tinclude_once " . var_export( $bootstrap, true ) . ";\n}\n";
+		return false !== @file_put_contents( ABSPATH . self::PREPEND_FILE, $code );
+	}
+
+	/** @param bool $keep_tried Remember which ways were tried, because this one just failed. */
+	public static function uninstall_prepend( $keep_tried = false ) {
 		self::write_block( ABSPATH . '.htaccess', '# ', array() );
 		self::write_block( ABSPATH . '.user.ini', '; ', array() );
 		delete_option( 'bastion_prepend_installed' );
 		delete_option( 'bastion_prepend_installed_at' );
-		delete_option( 'bastion_prepend_tried' ); // Removing it by hand starts over.
+		if ( ! $keep_tried ) {
+			delete_option( 'bastion_prepend_tried' ); // Removing it by hand starts over.
+		}
 		// The prepend file stays until PHP stops loading it (.user.ini is cached for ~5 minutes);
 		// it is harmless because it only loads the firewall when the plugin files exist.
 		wp_schedule_single_event( time() + 600, 'bastion_remove_prepend_file' );
@@ -269,12 +324,18 @@ class Bastion_Firewall {
 			return;
 		}
 		$waf = self::waf();
-		if ( $waf->allowlisted ) {
+		if ( $waf->allowlisted || $waf->shared ) {
 			return;
 		}
-		$n = $waf->storage->hit( '404:' . $waf->ip, 60 );
+		// A theme that asks for images or styles that no longer exist is not a visitor scanning the site.
+		if ( preg_match( '~\.(?:jpe?g|png|gif|webp|avif|svg|ico|bmp|css|js|mjs|map|woff2?|ttf|otf|eot|mp4|webm|ogg|mp3|pdf)$~i', $waf->path() ) ) {
+			return;
+		}
+		$n = $waf->storage->hit( '404:' . $waf->key, 60 );
 		if ( $n === $limit + 1 && ! $waf->only_learning( 'rate_404', sprintf( '%d not-found requests in one minute (scanning)', $n ) ) ) {
-			$waf->storage->add_block( $waf->ip, 15 * MINUTE_IN_SECONDS, sprintf( 'Too many 404s (%d per minute)', $n ), 'all' );
+			if ( ! $waf->auto_block( 15 * MINUTE_IN_SECONDS, sprintf( 'Too many 404s (%d per minute)', $n ) ) ) {
+				return;
+			}
 			Bastion_Events::log( 'rate_404', sprintf( 'Blocked for 15 minutes after %d not-found requests in one minute (scanning)', $n ), array( 'severity' => Bastion_Events::MEDIUM, 'data' => array( 'uri' => isset( $_SERVER['REQUEST_URI'] ) ? esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '' ) ) );
 		}
 	}
@@ -322,10 +383,11 @@ class Bastion_Firewall {
 	public static function unblock_ip( $ip ) {
 		$storage = self::storage();
 		$storage->remove_block( $ip );
-		$storage->reset_counter( 'lf:' . $ip, (int) Bastion_Settings::get( 'login_window_minutes' ) * 60 );
-		$storage->reset_counter( 'atk:' . $ip, 600 );
-		$storage->reset_counter( 'req:' . $ip, 60 );
-		$storage->reset_counter( '404:' . $ip, 60 );
+		$key = Bastion_IP::block_key( $ip );
+		$storage->reset_counter( 'lf:' . $key, (int) Bastion_Settings::get( 'login_window_minutes' ) * 60 );
+		$storage->reset_counter( 'atk:' . $key, 600 );
+		$storage->reset_counter( 'req:' . $key, 60 );
+		$storage->reset_counter( '404:' . $key, 60 );
 	}
 
 	/** Active blocks, newest first. */

@@ -35,7 +35,7 @@ class Bastion_Hardening {
 			header( 'X-Content-Type-Options: nosniff' );
 			header( 'X-Frame-Options: SAMEORIGIN' );
 			header( 'Referrer-Policy: strict-origin-when-cross-origin' );
-			header( 'Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()' );
+			header( 'Permissions-Policy: camera=(self), microphone=(self), geolocation=(self), usb=(), browsing-topics=()' );
 			header( 'Cross-Origin-Opener-Policy: same-origin-allow-popups' );
 		}
 		if ( Bastion_Settings::get( 'hsts' ) && is_ssl() ) {
@@ -74,7 +74,23 @@ class Bastion_Hardening {
 	public static function nginx_snippet() {
 		$uploads = wp_upload_dir( null, false );
 		$path    = wp_parse_url( $uploads['baseurl'], PHP_URL_PATH );
-		return "location ~* ^" . $path . "/.*\\.(php[0-9]?|phtml|phar|pht|phps)$ {\n    deny all;\n}\nlocation ~* /wp-content/bastion-waf/ {\n    deny all;\n}";
+		return "location ~* ^" . $path . "/.*\\.(php[0-9]?|phtml|phar|pht|phps)$ {\n    deny all;\n}\nlocation ~* /wp-content/bastion-waf/ {\n    deny all;\n}\nlocation ~* /(\\.user\\.ini|debug\\.log)$ {\n    deny all;\n}";
+	}
+
+	/** Nginx on its own: .htaccess rules have no effect there. */
+	private static function ignores_htaccess() {
+		$soft = isset( $_SERVER['SERVER_SOFTWARE'] ) ? strtolower( sanitize_text_field( wp_unslash( $_SERVER['SERVER_SOFTWARE'] ) ) ) : '';
+		return false !== strpos( $soft, 'nginx' ) || false !== strpos( $soft, 'caddy' );
+	}
+
+	/** Does this PHP version still get security fixes? (End dates from php.net; newer versions are assumed fine.) */
+	public static function php_supported( $version = PHP_VERSION, $now = null ) {
+		$ends = array( '8.2' => '2026-12-31', '8.3' => '2027-12-31', '8.4' => '2028-12-31', '8.5' => '2029-12-31' );
+		$v    = implode( '.', array_slice( explode( '.', $version ), 0, 2 ) );
+		if ( isset( $ends[ $v ] ) ) {
+			return ( null === $now ? time() : $now ) < strtotime( $ends[ $v ] . ' 23:59:59 UTC' );
+		}
+		return version_compare( $v, '8.2', '>' );
 	}
 
 	/**
@@ -110,6 +126,11 @@ class Bastion_Hardening {
 			$add( 'waf_extended', 'extended' === $status, 5, __( 'Firewall runs before WordPress', 'bastion-security' ), 'pending' === $status ? __( 'Set up: the server applies it within a few minutes.', 'bastion-security' ) : __( 'Extended protection also covers PHP files that attackers call directly, and is faster.', 'bastion-security' ), $fw_url, true );
 		}
 
+		$proxy = Bastion_Firewall::proxy_problem();
+		if ( $proxy ) {
+			$add( 'visitor_ip', false, 10, __( 'Bastion can tell visitors apart', 'bastion-security' ), __( 'Your site is behind a proxy, so every visitor seems to have the same address. Until this is set, Bastion does not block attackers automatically, because it would block everyone.', 'bastion-security' ), $fw_url );
+		}
+
 		// Core / updates.
 		require_once ABSPATH . 'wp-admin/includes/update.php';
 		$core = get_core_updates();
@@ -125,8 +146,8 @@ class Bastion_Hardening {
 		$add( 'theme_updates', 0 === $n_themes, 4, __( 'Themes are up to date', 'bastion-security' ), $n_themes ? sprintf( _n( '%d theme has an update.', '%d themes have updates.', $n_themes, 'bastion-security' ), $n_themes ) : __( 'All themes are current.', 'bastion-security' ), admin_url( 'update-core.php' ) );
 
 		// PHP.
-		$php_ok = version_compare( PHP_VERSION, '8.2', '>=' );
-		$add( 'php', $php_ok, 4, __( 'Supported PHP version', 'bastion-security' ), sprintf( __( 'PHP %s. Versions below 8.2 no longer receive security fixes.', 'bastion-security' ), PHP_VERSION ), __( 'Ask your host to upgrade PHP.', 'bastion-security' ), true );
+		$php_ok = self::php_supported();
+		$add( 'php', $php_ok, 4, __( 'Supported PHP version', 'bastion-security' ), sprintf( $php_ok ? /* translators: %s: version */ __( 'PHP %s still receives security fixes.', 'bastion-security' ) : /* translators: %s: version */ __( 'PHP %s no longer receives security fixes.', 'bastion-security' ), PHP_VERSION ), __( 'Ask your host to upgrade PHP.', 'bastion-security' ), true );
 
 		// HTTPS.
 		$https = 0 === strpos( home_url(), 'https://' );
@@ -157,8 +178,9 @@ class Bastion_Hardening {
 		$display = defined( 'WP_DEBUG' ) && WP_DEBUG && ( ! defined( 'WP_DEBUG_DISPLAY' ) || WP_DEBUG_DISPLAY );
 		$add( 'debug_display', ! $display, 5, __( 'Errors are not shown to visitors', 'bastion-security' ), __( 'WP_DEBUG with display on leaks file paths and internals.', 'bastion-security' ), __( 'Set WP_DEBUG_DISPLAY to false in wp-config.php.', 'bastion-security' ) );
 
-		$log = WP_CONTENT_DIR . '/debug.log';
-		$add( 'debug_log', ! is_file( $log ) || Bastion_Settings::get( 'waf_block_probes' ), 4, __( 'debug.log is not public', 'bastion-security' ), __( 'wp-content/debug.log can contain secrets and is readable by anyone by default.', 'bastion-security' ), $fw_url );
+		// Web servers send this file without starting PHP, so the firewall can't protect it.
+		$log_ok = ! is_file( WP_CONTENT_DIR . '/debug.log' );
+		$add( 'debug_log', $log_ok, 4, __( 'No public debug.log', 'bastion-security' ), $log_ok ? __( 'There is no wp-content/debug.log.', 'bastion-security' ) : __( 'wp-content/debug.log exists. It can contain secrets, and on most servers anyone can open it.', 'bastion-security' ), $log_ok ? '' : __( 'Delete the file, and turn off WP_DEBUG_LOG in wp-config.php when you no longer need it.', 'bastion-security' ) );
 
 		$editor = defined( 'DISALLOW_FILE_EDIT' ) && DISALLOW_FILE_EDIT;
 		$add( 'file_editor', $editor, 4, __( 'File editor disabled', 'bastion-security' ), __( 'A stolen admin session could otherwise edit PHP code directly.', 'bastion-security' ), $settings_url );
@@ -171,7 +193,9 @@ class Bastion_Hardening {
 
 		$add( 'headers', (bool) Bastion_Settings::get( 'security_headers' ), 3, __( 'Security headers sent', 'bastion-security' ), __( 'Protects against clickjacking and MIME sniffing.', 'bastion-security' ), $settings_url );
 
-		$add( 'uploads_php', (bool) Bastion_Settings::get( 'uploads_php_block' ), 4, __( 'PHP blocked in uploads', 'bastion-security' ), __( 'Stops uploaded backdoors from running.', 'bastion-security' ), $settings_url );
+		$up_on    = (bool) Bastion_Settings::get( 'uploads_php_block' );
+		$up_nginx = $up_on && self::ignores_htaccess();
+		$add( 'uploads_php', $up_on && ! $up_nginx, 4, __( 'PHP blocked in uploads', 'bastion-security' ), $up_nginx ? __( 'Your server (Nginx) ignores the rule Bastion writes. Add the lines under "Using Nginx?" on the Settings screen to the server. If you already did, you can ignore this.', 'bastion-security' ) : __( 'Stops uploaded backdoors from running.', 'bastion-security' ), $settings_url, $up_nginx );
 
 		$last = (int) get_option( 'bastion_last_scan_completed' );
 		$add( 'scan_recent', $last > time() - 8 * DAY_IN_SECONDS, 6, __( 'Scanned in the last week', 'bastion-security' ), $last ? sprintf( __( 'Last scan: %s ago.', 'bastion-security' ), human_time_diff( $last ) ) : __( 'No scan has run yet.', 'bastion-security' ), admin_url( 'admin.php?page=bastion-scanner' ) );
@@ -218,7 +242,8 @@ class Bastion_Hardening {
 		$counts  = Bastion_Scanner::issue_counts();
 		$serious = (int) $counts[3] + (int) $counts[4];
 		$scan    = admin_url( 'admin.php?page=bastion-scanner' );
-		$out[]   = array( 'id' => 'scan_serious', 'status' => $serious ? 'fail' : 'pass', 'severity' => 'critical', 'title' => __( 'No serious problems found by the malware scan', 'bastion-security' ), 'detail' => $serious ? sprintf( _n( '%d serious issue (malware, a changed core file or a vulnerable plugin) needs a look.', '%d serious issues (malware, changed core files or vulnerable plugins) need a look.', $serious, 'bastion-security' ), $serious ) : __( 'The last scan found nothing serious.', 'bastion-security' ), 'fix_url' => $scan, 'fix_label' => __( 'Review', 'bastion-security' ) );
+		$scanned = $serious || get_option( 'bastion_last_scan_completed' );
+		$out[]   = array( 'id' => 'scan_serious', 'status' => $serious ? 'fail' : ( $scanned ? 'pass' : 'warn' ), 'severity' => $serious ? 'critical' : 'medium', 'title' => $scanned ? __( 'No serious problems found by the malware scan', 'bastion-security' ) : __( 'The site has not been scanned yet', 'bastion-security' ), 'detail' => ! $scanned ? __( 'Run the first malware scan. It takes a few minutes.', 'bastion-security' ) : ( $serious ? sprintf( _n( '%d serious issue (malware, a changed core file or a vulnerable plugin) needs a look.', '%d serious issues (malware, changed core files or vulnerable plugins) need a look.', $serious, 'bastion-security' ), $serious ) : __( 'The last scan found nothing serious.', 'bastion-security' ) ), 'fix_url' => $scan, 'fix_label' => $scanned ? __( 'Review', 'bastion-security' ) : __( 'Scan', 'bastion-security' ) );
 		if ( (int) $counts[2] ) {
 			$out[] = array( 'id' => 'scan_medium', 'status' => 'warn', 'severity' => 'medium', 'title' => __( 'Scan findings to review', 'bastion-security' ), 'detail' => sprintf( _n( '%d medium issue from the last scan.', '%d medium issues from the last scan.', (int) $counts[2], 'bastion-security' ), (int) $counts[2] ), 'fix_url' => $scan, 'fix_label' => __( 'Review', 'bastion-security' ) );
 		}

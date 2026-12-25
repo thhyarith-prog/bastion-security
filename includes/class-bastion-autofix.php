@@ -147,7 +147,7 @@ class Bastion_Autofix {
 			);
 			$code  = is_wp_error( $probe ) ? 0 : (int) wp_remote_retrieve_response_code( $probe );
 			if ( ! $code || $code >= 500 ) {
-				Bastion_Firewall::uninstall_prepend();
+				Bastion_Firewall::uninstall_prepend( true );
 				return new WP_Error( 'bastion_extended_probe', __( 'Running the firewall before WordPress was tried, but the site could not be checked afterwards, so the change was taken back.', 'bastion-security' ) );
 			}
 		}

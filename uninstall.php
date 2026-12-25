@@ -26,11 +26,11 @@ $wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}bastion_events" ); // phpcs:i
 $wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}bastion_issues" ); // phpcs:ignore
 $wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}bastion_hits" ); // phpcs:ignore
 
-foreach ( array( 'bastion_settings', 'bastion_version', 'bastion_db_version', 'bastion_installed', 'bastion_scan_state', 'bastion_core_sums', 'bastion_last_scan_completed', 'bastion_prepend_installed', 'bastion_secret', 'bastion_visit_salt', 'bastion_comment_shield_since', 'bastion_comment_form_hash', 'bastion_visitors_state' ) as $bastion_opt ) {
+foreach ( array( 'bastion_settings', 'bastion_version', 'bastion_db_version', 'bastion_installed', 'bastion_scan_state', 'bastion_core_sums', 'bastion_last_scan_completed', 'bastion_prepend_installed', 'bastion_secret', 'bastion_visit_salt', 'bastion_comment_shield_since', 'bastion_comment_form_hash', 'bastion_visitors_state', 'bastion_needed_files', 'bastion_daily_ran', 'bastion_prepend_installed_at', 'bastion_prepend_tried' ) as $bastion_opt ) {
 	delete_option( $bastion_opt );
 }
 $wpdb->query( "DELETE FROM {$wpdb->usermeta} WHERE meta_key LIKE '\\_bastion\\_%'" ); // phpcs:ignore
-$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '\\_transient\\_bastion\\_%' OR option_name LIKE '\\_transient\\_timeout\\_bastion\\_%'" ); // phpcs:ignore
+$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '\\_transient\\_bastion\\_%' OR option_name LIKE '\\_transient\\_timeout\\_bastion\\_%' OR option_name LIKE 'bastion\\_autofix\\_spam\\_%'" ); // phpcs:ignore
 
 // Remove the data folder (config, blocks, quarantine).
 if ( is_dir( $bastion_waf_dir ) ) {

@@ -53,7 +53,7 @@ $method   = Bastion_Firewall::server_method();
 			<?php elseif ( 'stuck' === $status ) : ?>
 				<p class="bastion-note"><?php esc_html_e( 'This server does not let the firewall run before WordPress (both .htaccess and .user.ini were tried). Nothing is wrong: standard protection runs before every other plugin and theme. You can ask your host to allow auto_prepend_file, or remove the setting below.', 'bastion-security' ); ?></p>
 			<?php endif; ?>
-			<form method="post" action="<?php echo esc_url( $post_url ); ?>" data-pd-confirm="<?php esc_attr_e( 'Remove extended protection? The firewall will then start only after other plugins load.', 'bastion-security' ); ?>">
+			<form method="post" action="<?php echo esc_url( $post_url ); ?>" data-pd-confirm="<?php esc_attr_e( 'Remove extended protection? The firewall then starts together with WordPress, still before other plugins, and no longer covers PHP files that are opened directly.', 'bastion-security' ); ?>">
 				<?php wp_nonce_field( 'bastion_prepend' ); ?>
 				<input type="hidden" name="action" value="bastion_prepend"><input type="hidden" name="do" value="uninstall">
 				<button class="button"><?php esc_html_e( 'Remove extended protection', 'bastion-security' ); ?></button>
@@ -71,7 +71,7 @@ $method   = Bastion_Firewall::server_method();
 							: __( 'Adds an auto_prepend_file rule to .user.ini (PHP-FPM / CGI).', 'bastion-security' )
 					);
 					?>
-					<?php esc_html_e( 'In an emergency, delete bastion-waf-prepend.php from the site root to bypass it.', 'bastion-security' ); ?>
+					<?php esc_html_e( 'In an emergency, empty the file bastion-waf-prepend.php in the site root to switch it off. Do not delete it: the site would stop with an error.', 'bastion-security' ); ?>
 				</p>
 			</form>
 		<?php endif; ?>

@@ -37,6 +37,7 @@ class Bastion_Plugin {
 		add_action( 'bastion_cron_daily', array( $this, 'cron_daily' ) );
 		add_action( 'bastion_remove_prepend_file', array( 'Bastion_Firewall', 'remove_prepend_file' ) );
 		add_action( 'init', array( $this, 'maybe_upgrade' ), 1 );
+		add_action( 'admin_init', array( $this, 'catch_up' ) );
 		add_action( 'upgrader_process_complete', array( $this, 'after_self_update' ), 20, 2 );
 		add_action( 'bastion_settings_updated', array( $this, 'reschedule_scans' ) );
 	}
@@ -53,7 +54,16 @@ class Bastion_Plugin {
 		Bastion_Firewall::ingest();
 	}
 
+	/** Do the daily upkeep from the admin screens when WP-Cron has not run for over a day. */
+	public function catch_up() {
+		if ( ! wp_doing_ajax() && is_main_site() && (int) get_option( 'bastion_daily_ran' ) < time() - 25 * HOUR_IN_SECONDS ) {
+			$this->cron_daily();
+		}
+	}
+
 	public function cron_daily() {
+		update_option( 'bastion_daily_ran', time(), true );
+		Bastion_Firewall::ingest();
 		Bastion_Events::purge();
 		Bastion_Visitors::purge();
 		Bastion_Firewall::storage()->cleanup_rate_files();
@@ -106,7 +116,15 @@ class Bastion_Plugin {
 		Bastion_Hardening::sync_uploads_rule();
 		add_filter( 'cron_schedules', array( self::instance(), 'cron_schedules' ) );
 		self::schedule_events();
-		update_option( 'bastion_version', BASTION_VERSION, false );
+		if ( get_option( 'bastion_prepend_installed' ) && is_file( ABSPATH . Bastion_Firewall::PREPEND_FILE ) ) {
+			Bastion_Firewall::write_prepend_file();
+		}
+		update_option( 'bastion_daily_ran', time(), true );
+		update_option( 'bastion_version', BASTION_VERSION, true );
+		if ( function_exists( 'wp_set_option_autoload_values' ) ) {
+			// Read on every page: load them together with the other options instead of one query each.
+			wp_set_option_autoload_values( array( 'bastion_version' => true, 'bastion_db_version' => true ) );
+		}
 		if ( ! get_option( 'bastion_comment_shield_since' ) ) {
 			// The comment shield is new: cached pages don't have its form fields yet, so hold
 			// (rather than reject) comments without them for the first hours.
@@ -135,6 +153,15 @@ class Bastion_Plugin {
 	}
 
 	public function maybe_upgrade() {
+		if ( ! is_main_site() ) {
+			// Tables, settings and the firewall belong to the network's main site.
+			if ( get_blog_option( get_main_site_id(), 'bastion_version' ) !== BASTION_VERSION ) {
+				switch_to_blog( get_main_site_id() );
+				self::activate();
+				restore_current_blog();
+			}
+			return;
+		}
 		if ( get_option( 'bastion_version' ) !== BASTION_VERSION || (int) get_option( 'bastion_db_version' ) < Bastion_DB::DB_VERSION ) {
 			self::activate();
 		}

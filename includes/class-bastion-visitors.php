@@ -23,7 +23,7 @@ class Bastion_Visitors {
 
 	public static function table() {
 		global $wpdb;
-		return $wpdb->prefix . 'bastion_hits';
+		return $wpdb->base_prefix . 'bastion_hits';
 	}
 
 	public static function init() {

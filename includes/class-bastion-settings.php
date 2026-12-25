@@ -107,7 +107,7 @@ class Bastion_Settings {
 			'scan_abandoned'       => array( 'section' => 'scanner', 'type' => 'bool', 'default' => true, 'label' => $t( 'Flag plugins closed or abandoned on WordPress.org', 'bastion-security' ) ),
 			'scan_database'        => array( 'section' => 'scanner', 'type' => 'bool', 'default' => true, 'label' => $t( 'Scan posts and options for injected scripts', 'bastion-security' ) ),
 			'scan_max_file_mb'     => array( 'section' => 'scanner', 'type' => 'int', 'default' => 4, 'min' => 1, 'max' => 64, 'label' => $t( 'Skip signature checks on files larger than', 'bastion-security' ), 'suffix' => 'MB' ),
-			'scan_exclude'         => array( 'section' => 'scanner', 'type' => 'list', 'default' => array( 'wp-content/cache/', 'wp-content/updraft/', 'wp-content/ai1wm-backups/', 'node_modules/', '.git/' ), 'label' => $t( 'Exclude paths containing', 'bastion-security' ) ),
+			'scan_exclude'         => array( 'section' => 'scanner', 'type' => 'list', 'default' => array( 'wp-content/cache/', 'wp-content/updraft/', 'wp-content/ai1wm-backups/', 'node_modules/', '.git/' ), 'label' => $t( 'Folders to leave out', 'bastion-security' ), 'desc' => $t( 'Paths start at the site folder, for example wp-content/cache/. A single name such as node_modules/ is left out everywhere, except for PHP files. PHP files in uploads are always checked.', 'bastion-security' ) ),
 
 			// ------------------------------------------------------------ Comments
 			'comment_shield'       => array(
@@ -163,7 +163,8 @@ class Bastion_Settings {
 
 	public static function all() {
 		if ( null === self::$cache ) {
-			$saved       = get_option( self::OPTION, array() );
+			// The firewall is shared by all sites of a network, so are its settings.
+			$saved       = is_multisite() ? get_blog_option( get_main_site_id(), self::OPTION, array() ) : get_option( self::OPTION, array() );
 			self::$cache = array_merge( self::defaults(), is_array( $saved ) ? $saved : array() );
 		}
 		return self::$cache;
@@ -185,7 +186,11 @@ class Bastion_Settings {
 				$all[ $key ] = self::sanitize( $schema[ $key ], $value );
 			}
 		}
-		update_option( self::OPTION, $all, true );
+		if ( is_multisite() ) {
+			update_blog_option( get_main_site_id(), self::OPTION, $all );
+		} else {
+			update_option( self::OPTION, $all, true );
+		}
 		self::$cache = $all;
 		do_action( 'bastion_settings_updated', $all );
 		return $all;

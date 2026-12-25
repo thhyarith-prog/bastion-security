@@ -13,12 +13,12 @@ class Bastion_DB {
 
 	public static function events_table() {
 		global $wpdb;
-		return $wpdb->prefix . 'bastion_events';
+		return $wpdb->base_prefix . 'bastion_events'; // One log for the whole network on multisite.
 	}
 
 	public static function issues_table() {
 		global $wpdb;
-		return $wpdb->prefix . 'bastion_issues';
+		return $wpdb->base_prefix . 'bastion_issues';
 	}
 
 	public static function install() {
@@ -67,7 +67,7 @@ class Bastion_DB {
 		);
 
 		// Visitor counts: no IP column by design (see Bastion_Visitors). Kept 30 days.
-		$hits = $wpdb->prefix . 'bastion_hits';
+		$hits = $wpdb->base_prefix . 'bastion_hits';
 		dbDelta(
 			"CREATE TABLE {$hits} (
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
@@ -86,13 +86,13 @@ class Bastion_DB {
 			) {$charset};"
 		);
 
-		update_option( 'bastion_db_version', self::DB_VERSION, false );
+		update_option( 'bastion_db_version', self::DB_VERSION, true );
 	}
 
 	public static function drop() {
 		global $wpdb;
 		$wpdb->query( 'DROP TABLE IF EXISTS ' . self::events_table() ); // phpcs:ignore
 		$wpdb->query( 'DROP TABLE IF EXISTS ' . self::issues_table() ); // phpcs:ignore
-		$wpdb->query( 'DROP TABLE IF EXISTS ' . $wpdb->prefix . 'bastion_hits' ); // phpcs:ignore
+		$wpdb->query( 'DROP TABLE IF EXISTS ' . $wpdb->base_prefix . 'bastion_hits' ); // phpcs:ignore
 	}
 }

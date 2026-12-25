@@ -18,7 +18,8 @@ defined( 'ABSPATH' ) || exit;
 class Bastion_Signatures {
 
 	/**
-	 * @return array id => [sev, desc, re, scope (php|js|htaccess|any), optional second regex that must also match]
+	 * @return array id => [sev, desc, re, scope (php|js|htaccess|any), optional second regex that must also match,
+	 *               optional lower severity to use when the second regex doesn't match, instead of skipping]
 	 */
 	public static function all() {
 		$input = '\$_(?:GET|POST|REQUEST|COOKIE|SERVER\s*\[\s*[\'"]HTTP_)';
@@ -35,7 +36,8 @@ class Bastion_Signatures {
 			'php-include-media'    => array( 3, 'PHP include of an image/icon/text file', '~\b(?:include|require)(?:_once)?\s*\(?\s*[\'"][^\'"\n]{1,200}\.(?:ico|png|jpe?g|gif|txt|bmp|css)[\'"]~i', 'php' ),
 			'php-include-hex'      => array( 3, 'Include of an escaped (hidden) path', '~@?\b(?:include|require)(?:_once)?\s*\(?\s*["\'](?:\\\\(?:x[0-9a-f]{2}|[0-7]{3})){4,}~i', 'php' ),
 			'php-write-input'      => array( 3, 'File written from request data', '~\b(?:file_put_contents|fwrite|fputs)\s*\([^;]{0,120}' . $input . '~i', 'php' ),
-			'php-b64-input'        => array( 3, 'Decoding request data', '~\b(?:base64_decode|gzinflate|str_rot13)\s*\(\s*@?' . $input . '~i', 'php' ),
+			// On its own this is common in themes; next to code that runs or writes something it is not.
+			'php-b64-input'        => array( 3, 'Decoding request data', '~\b(?:base64_decode|gzinflate|str_rot13)\s*\(\s*@?' . $input . '~i', 'php', '~\b(?:eval|assert|create_function|system|shell_exec|passthru|popen|proc_open|file_put_contents|fwrite|fputs)\s*\(~i', 1 ),
 			'php-auth-bypass'      => array( 2, 'Login cookie set from a request parameter', '~' . $input . '[^;]{0,300}?\bwp_set_auth_cookie\s*\(|\bwp_set_auth_cookie\s*\(\s*' . $input . '~is', 'php' ),
 			'php-create-admin'     => array( 2, 'Code that creates an administrator account', '~\bwp_(?:create|insert)_user\b.{0,500}?[\'"]administrator[\'"]~is', 'php' ),
 			'php-hide-user'        => array( 2, 'Code hiding users from the admin list', '~pre_user_query.{0,400}?user_login\s*!=|views_users.{0,300}?(?:unset|count)\s*\(~is', 'php' ),
@@ -51,8 +53,8 @@ class Bastion_Signatures {
 			'js-injected-loader'   => array( 3, 'Injected remote script loader', '~createElement\s*\(\s*[\'"]script[\'"]\s*\).{0,300}?\.src\s*=\s*(?:atob|String\.fromCharCode|[\'"]https?://[^\'"]*\.(?:tk|top|xyz|ru|cn|ga|ml|cf|gq)/)~is', 'js' ),
 			'js-crypto-miner'      => array( 4, 'Cryptocurrency miner', '~\b(?:coinhiv[e]|CoinHiv[e]\.Anonymous|cryptonigh[t]|deepMine[r]|webmine\.pro|coin-hive\.com|crypto-loo[t])\b~i', 'any' ),
 
-			'ht-prepend'           => array( 3, 'auto_prepend_file / auto_append_file set by a foreign file', '~^\s*(?:php_value\s+)?auto_(?:prepend|append)_file\s*=?\s*(?!.*bastion-waf-prepend)~mi', 'htaccess' ),
-			'ht-seo-redirect'      => array( 3, 'Search-engine-referrer redirect (SEO spam)', '~RewriteCond\s+%\{HTTP_(?:REFERER|USER_AGENT)\}[^\n]*(?:google|bing|yahoo|baidu|yandex)[\s\S]{0,300}?RewriteRule[^\n]*https?://~i', 'htaccess' ),
+			'ht-prepend'           => array( 3, 'auto_prepend_file / auto_append_file set by a foreign file', '~^[ \t]*(?:php_(?:admin_)?value[ \t]+)?auto_(?:prepend|append)_file[ \t]*+=?+[ \t]*+(?=[^\s;])(?!""|\'\'|none\b)(?![^\n]*(?:bastion-waf-prepend|wordfence-waf)\.php)~mi', 'htaccess' ),
+			'ht-seo-redirect'      => array( 3, 'Search-engine-referrer redirect (SEO spam)', '~RewriteCond\s+%\{HTTP_(?:REFERER|USER_AGENT)\}[^\n]*(?:google|bing|yahoo|baidu|yandex)[\s\S]{0,300}?RewriteRule[^\n]*https?://(?!%\{(?:HTTP_HOST|SERVER_NAME)\})~i', 'htaccess' ),
 			'ht-handler'           => array( 3, 'Images or text configured to run as PHP', '~(?:AddHandler|AddType|SetHandler)[^\n]*(?:php|x-httpd)[^\n]*\.(?:jpe?g|png|gif|ico|txt|css)~i', 'htaccess' ),
 		);
 	}
@@ -70,7 +72,10 @@ class Bastion_Signatures {
 				continue;
 			}
 			if ( isset( $sig[4] ) && ! preg_match( $sig[4], $content ) ) {
-				continue; // Secondary condition (e.g. a decoder must also be present).
+				if ( ! isset( $sig[5] ) ) {
+					continue; // Secondary condition (e.g. a decoder must also be present).
+				}
+				$sev = $sig[5];
 			}
 			if ( @preg_match( $re, $content, $m, PREG_OFFSET_CAPTURE ) ) {
 				$offset = $m[0][1];

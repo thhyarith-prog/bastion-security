@@ -3,7 +3,7 @@ Tags: security, firewall, two-factor, malware scanner, brute force
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.1.8
+Stable tag: 1.1.9
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -101,6 +101,32 @@ Only these, and only when the matching feature is on: requests to WordPress.org 
 * Interface fonts: Inter (The Inter Project Authors) and Noto Sans Khmer (Google), SIL Open Font License 1.1, bundled in assets/fonts.
 
 == Changelog ==
+
+= 1.1.9 =
+Security
+* Fixed: two-factor codes could be guessed without limit by entering the password again and again. An account now accepts at most 10 wrong codes in 15 minutes, and you get an email when someone is guessing.
+* Fixed: behind a local proxy or load balancer, a visitor could pretend to have any IP address, or get the whole site blocked for everyone. Bastion now warns you and offers the right setting with one click.
+* Fixed: the firewall now also checks form data and JSON sent with every request method, very long or deeply nested data, and more ways of writing the same SQL attack.
+* Fixed: the XML-RPC and login-country restrictions could be avoided with unusual spellings of the address.
+* Fixed: a made-up login cookie no longer switches off checks for PHP files that are opened directly, or the block on username discovery.
+* Fixed: lockouts and blocks now cover a whole IPv6 connection instead of a single address.
+* Fixed: another website can no longer get an administrator's address blocked.
+* Fixed: a second authenticator app can't be added while two-factor is on.
+* Fixed: the scanner no longer skips PHP files in folders named after other tools, in uploads, or in linked plugin and theme folders.
+* Improved: on multisite, only network administrators can change Bastion.
+
+Bugs
+* Fixed: the "Allow" button and firewall exceptions had no effect.
+* Fixed: the emergency advice for the extended firewall. Empty bastion-waf-prepend.php; deleting it stops the site.
+* Fixed: files WordPress can't run without can no longer be moved to quarantine.
+* Fixed: a quarantined file that the site needs is now put back even when another plugin crashes first.
+* Fixed: findings are kept when WordPress.org or the vulnerability service can't be reached.
+* Fixed: "Stop" now really stops a running scan; findings with long Khmer titles are no longer lost.
+* Fixed: "Restore original" can be undone.
+* Fixed: fewer false alarms (theme option saving, empty php.ini lines, Wordfence's own settings, HTTPS redirects), and missing images no longer count as scanning.
+* Fixed: Apple Pay, Google Pay and "find my location" work again with security headers on.
+* Added: the activity log shows trashed and deleted posts, and how much content was deleted together with a user.
+* Improved: health checks for debug.log, PHP in uploads and PHP versions only say what was really checked; daily upkeep also runs when WP-Cron doesn't.
 
 = 1.1.8 =
 * Improved: links to a plugin now open its own section of prasatdigital.com/plugins (overview cards, dashboard tiles, the health check and "Visit plugin site").

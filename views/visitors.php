@@ -145,7 +145,7 @@ $table = function ( $title, $rows, $label, $empty, $col_label ) {
 		__( 'Top pages', 'bastion-security' ),
 		$pages,
 		function ( $v ) {
-			return '<a href="' . esc_url( home_url( $v ) ) . '" target="_blank" rel="noopener">' . esc_html( $v ) . '</a>';
+			return '<a href="' . esc_url( preg_replace( '~^(https?://[^/]+).*$~', '$1', home_url() ) . $v ) . '" target="_blank" rel="noopener">' . esc_html( $v ) . '</a>';
 		},
 		__( 'No page views yet.', 'bastion-security' ),
 		__( 'Page', 'bastion-security' )

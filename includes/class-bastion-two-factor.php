@@ -22,9 +22,15 @@ class Bastion_Two_Factor {
 	const META_SINCE   = '_bastion_tfa_required_since';
 	const TOKEN_TTL    = 600;
 	const MAX_TRIES    = 5;
+	/** Wrong codes allowed for one account in 15 minutes, however many times the password is entered again. */
+	const MAX_CODES    = 10;
+
+	/** @var int User whose application password was accepted in this request. */
+	private static $app_user = 0;
 
 	public static function init() {
 		add_filter( 'authenticate', array( __CLASS__, 'intercept' ), 9999, 3 );
+		add_action( 'application_password_did_authenticate', array( __CLASS__, 'app_password_used' ) );
 		add_action( 'login_form_bastion_2fa', array( __CLASS__, 'login_page' ) );
 		add_filter( 'login_message', array( __CLASS__, 'expired_message' ) );
 
@@ -64,6 +70,29 @@ class Bastion_Two_Factor {
 
 	/* ========================================================== login flow */
 
+	public static function app_password_used( $user ) {
+		self::$app_user = $user instanceof WP_User ? (int) $user->ID : 0;
+	}
+
+	/** Count a code for this account; false when too many were entered. Counted before checking, so parallel requests don't get extra tries. */
+	private static function may_try( WP_User $user ) {
+		$n = Bastion_Firewall::storage()->hit( 'tfa:' . $user->ID, 15 * MINUTE_IN_SECONDS );
+		if ( self::MAX_CODES + 1 === $n ) {
+			Bastion_Events::log( 'tfa_failed', sprintf( 'Too many wrong two-factor codes for "%s": codes are refused for 15 minutes', $user->user_login ), array( 'severity' => Bastion_Events::HIGH, 'user_id' => 0, 'username' => $user->user_login ) );
+			Bastion_Events::alert(
+				'tfa_' . $user->ID,
+				sprintf( /* translators: %s: username */ __( 'Someone is guessing two-factor codes for "%s"', 'bastion-security' ), $user->user_login ),
+				__( 'They got past the password, so somebody else probably knows it. If this was not you, sign in and change the password now. Bastion keeps refusing codes while the guessing goes on.', 'bastion-security' ),
+				DAY_IN_SECONDS
+			);
+		}
+		return $n <= self::MAX_CODES;
+	}
+
+	private static function clear_tries( $user_id ) {
+		Bastion_Firewall::storage()->reset_counter( 'tfa:' . (int) $user_id, 15 * MINUTE_IN_SECONDS );
+	}
+
 	public static function intercept( $user, $username, $password ) {
 		if ( ! $user instanceof WP_User || ( '' === (string) $username && '' === (string) $password ) ) {
 			return $user;
@@ -71,7 +100,7 @@ class Bastion_Two_Factor {
 		if ( ! self::is_enabled( $user->ID ) ) {
 			return $user;
 		}
-		if ( did_action( 'application_password_did_authenticate' ) ) {
+		if ( self::$app_user && self::$app_user === (int) $user->ID ) {
 			return $user; // Application passwords are designed for API clients that cannot do 2FA.
 		}
 		if ( ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST ) || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
@@ -141,10 +170,16 @@ class Bastion_Two_Factor {
 		$errors = new WP_Error();
 		if ( isset( $_SERVER['REQUEST_METHOD'] ) && 'POST' === $_SERVER['REQUEST_METHOD'] ) {
 			check_admin_referer( 'bastion_2fa_' . $uid );
+			$waf = Bastion_Waf::instance();
+			if ( ! self::may_try( $user ) || ( ! $waf->allowlisted && $waf->storage->get_block( $waf->ip ) ) ) {
+				delete_user_meta( $uid, self::META_LOGIN );
+				self::restart_login();
+			}
 			$code   = isset( $_POST['bastion_code'] ) ? sanitize_text_field( wp_unslash( $_POST['bastion_code'] ) ) : '';
 			$method = self::verify_code( $user, $code );
 			if ( $method ) {
 				delete_user_meta( $uid, self::META_LOGIN );
+				self::clear_tries( $uid );
 				wp_set_auth_cookie( $uid, ! empty( $data['remember'] ), is_ssl() );
 				if ( ! empty( $_POST['bastion_remember_device'] ) ) {
 					self::remember_device( $user );
@@ -166,11 +201,15 @@ class Bastion_Two_Factor {
 				exit;
 			}
 
+			// Every wrong code counts towards the lockout of this address.
+			$failed = new WP_Error( 'bastion_2fa_failed', 'Two-factor failed' );
+			Bastion_Login::on_failed( $user->user_login, $failed );
 			$data['tries'] = (int) $data['tries'] + 1;
 			if ( $data['tries'] >= self::MAX_TRIES ) {
 				delete_user_meta( $uid, self::META_LOGIN );
 				Bastion_Events::log( 'tfa_failed', sprintf( 'Too many wrong two-factor codes for "%s"', $user->user_login ), array( 'severity' => Bastion_Events::MEDIUM, 'user_id' => 0, 'username' => $user->user_login ) );
-				do_action( 'wp_login_failed', $user->user_login, new WP_Error( 'bastion_2fa_failed', 'Two-factor failed' ) );
+				remove_action( 'wp_login_failed', array( 'Bastion_Login', 'on_failed' ), 10 ); // Already counted above.
+				do_action( 'wp_login_failed', $user->user_login, $failed );
 				self::restart_login();
 			}
 			update_user_meta( $uid, self::META_LOGIN, $data );
@@ -380,8 +419,27 @@ class Bastion_Two_Factor {
 		return wp_get_current_user();
 	}
 
+	/** A new authenticator can only be added after the old one is turned off, which needs a current code. */
+	private static function refuse_replacing( WP_User $user ) {
+		if ( self::is_enabled( $user->ID ) ) {
+			wp_send_json_error( array( 'message' => __( 'Two-factor is already on. Turn it off first (this needs a current code), then set it up again.', 'bastion-security' ) ), 403 );
+		}
+	}
+
+	private static function require_code( WP_User $user, $message ) {
+		if ( ! self::may_try( $user ) ) {
+			wp_send_json_error( array( 'message' => __( 'Too many wrong codes. Wait 15 minutes and try again.', 'bastion-security' ) ), 429 );
+		}
+		$code = isset( $_POST['code'] ) ? sanitize_text_field( wp_unslash( $_POST['code'] ) ) : ''; // phpcs:ignore -- checked in ajax_guard.
+		if ( ! self::verify_code( $user, $code ) ) {
+			wp_send_json_error( array( 'message' => $message ) );
+		}
+		self::clear_tries( $user->ID );
+	}
+
 	public static function ajax_begin() {
-		$user   = self::ajax_guard();
+		$user = self::ajax_guard();
+		self::refuse_replacing( $user );
 		$secret = Bastion_TOTP::generate_secret();
 		update_user_meta( $user->ID, self::META_PENDING, Bastion_TOTP::encrypt( $secret ) );
 		$issuer = wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES );
@@ -395,7 +453,8 @@ class Bastion_Two_Factor {
 	}
 
 	public static function ajax_confirm() {
-		$user    = self::ajax_guard();
+		$user = self::ajax_guard();
+		self::refuse_replacing( $user );
 		$pending = Bastion_TOTP::decrypt( get_user_meta( $user->ID, self::META_PENDING, true ) );
 		$code    = isset( $_POST['code'] ) ? sanitize_text_field( wp_unslash( $_POST['code'] ) ) : '';
 		if ( ! $pending ) {
@@ -417,10 +476,7 @@ class Bastion_Two_Factor {
 		$actor  = self::ajax_guard();
 		$target = isset( $_POST['user'] ) ? absint( $_POST['user'] ) : $actor->ID;
 		if ( $target === $actor->ID ) {
-			$code = isset( $_POST['code'] ) ? sanitize_text_field( wp_unslash( $_POST['code'] ) ) : '';
-			if ( ! self::verify_code( $actor, $code ) ) {
-				wp_send_json_error( array( 'message' => __( 'Enter a valid current code (or a backup code) to turn two-factor off.', 'bastion-security' ) ) );
-			}
+			self::require_code( $actor, __( 'Enter a valid current code (or a backup code) to turn two-factor off.', 'bastion-security' ) );
 		} elseif ( ! current_user_can( 'edit_user', $target ) || ! current_user_can( 'manage_options' ) ) {
 			wp_send_json_error( array( 'message' => __( 'Not allowed.', 'bastion-security' ) ), 403 );
 		}
@@ -438,10 +494,7 @@ class Bastion_Two_Factor {
 
 	public static function ajax_regen() {
 		$user = self::ajax_guard();
-		$code = isset( $_POST['code'] ) ? sanitize_text_field( wp_unslash( $_POST['code'] ) ) : '';
-		if ( ! self::verify_code( $user, $code ) ) {
-			wp_send_json_error( array( 'message' => __( 'Enter a valid current code first.', 'bastion-security' ) ) );
-		}
+		self::require_code( $user, __( 'Enter a valid current code first.', 'bastion-security' ) );
 		wp_send_json_success( array( 'codes' => self::new_backup_codes( $user->ID ) ) );
 	}
 }

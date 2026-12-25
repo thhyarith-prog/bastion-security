@@ -101,6 +101,26 @@ class Bastion_IP {
 		return false;
 	}
 
+	/**
+	 * The key an address is counted and blocked under. One IPv6 visitor usually owns a whole /64
+	 * and can use a new address for every request, so IPv6 is counted per /64.
+	 */
+	public static function block_key( $ip ) {
+		$bin = @inet_pton( (string) $ip );
+		if ( false === $bin || 16 !== strlen( $bin ) ) {
+			return (string) $ip;
+		}
+		return inet_ntop( substr( $bin, 0, 8 ) . str_repeat( "\0", 8 ) ) . '/64';
+	}
+
+	/**
+	 * True when many visitors may share this address because it belongs to a proxy (private
+	 * network, trusted proxy or Cloudflare edge) and not to a visitor. Blocking it would block everyone.
+	 */
+	public static function is_shared( $ip, array $trusted = array() ) {
+		return '0.0.0.0' === $ip || self::in_list( $ip, self::PRIVATE_RANGES ) || self::in_list( $ip, $trusted ) || self::is_cloudflare( $ip );
+	}
+
 	public static function is_cloudflare( $ip ) {
 		return self::in_list( $ip, self::CLOUDFLARE );
 	}
@@ -126,7 +146,9 @@ class Bastion_IP {
 
 			case 'auto':
 			case 'cloudflare':
-				if ( ! empty( $server['HTTP_CF_CONNECTING_IP'] ) && ( self::is_cloudflare( $remote ) || self::in_list( $remote, $trusted ) ) ) {
+				// "auto" believes the header only from Cloudflare's own addresses: a local nginx or load
+				// balancer passes on whatever the visitor sent. Cloudflare Tunnel needs the "cloudflare" mode.
+				if ( ! empty( $server['HTTP_CF_CONNECTING_IP'] ) && ( self::is_cloudflare( $remote ) || ( 'cloudflare' === $mode && self::in_list( $remote, $trusted ) ) ) ) {
 					$cf = self::normalize( $server['HTTP_CF_CONNECTING_IP'] );
 					if ( self::is_valid( $cf ) ) {
 						return $cf;
