@@ -744,7 +744,16 @@ class Bastion_Admin {
 		$fw      = Bastion_Firewall::status();
 		$out     = array( 'tiles' => array(), 'activity' => array(), 'charts' => array(), 'jobs' => array() );
 
+		$line = 'disabled' === $fw ? __( 'Firewall is off.', 'bastion-security' ) : __( 'Firewall is on.', 'bastion-security' );
+		/* translators: %s: number of attacks */
+		$line .= ' ' . sprintf( _n( '%s attack blocked today.', '%s attacks blocked today.', $attacks, 'bastion-security' ), number_format_i18n( $attacks ) );
+		if ( $serious ) {
+			/* translators: %d: number of findings */
+			$line = sprintf( _n( 'The scan found %d serious problem.', 'The scan found %d serious problems.', $serious, 'bastion-security' ), $serious ) . ' ' . $line;
+		}
+
 		$out['tiles'][] = array(
+			'line'  => $line,
 			'area'  => __( 'Security', 'bastion-security' ),
 			'value' => number_format_i18n( $attacks ),
 			'label' => __( 'attacks blocked today', 'bastion-security' ),
@@ -757,6 +766,8 @@ class Bastion_Admin {
 			$t    = Bastion_Visitors::totals( $today );
 			$live = Bastion_Visitors::live();
 			$out['tiles'][] = array(
+				/* translators: 1: visitors today, 2: people on the site now */
+				'line'  => sprintf( __( 'Visitors today: %1$s. On the site now: %2$s.', 'bastion-security' ), number_format_i18n( $t['visitors'] ), number_format_i18n( $live['count'] ) ),
 				'area'  => __( 'Visitors', 'bastion-security' ),
 				'value' => number_format_i18n( $t['visitors'] ),
 				'label' => __( 'visitors today', 'bastion-security' ),
@@ -780,6 +791,7 @@ class Bastion_Admin {
 			);
 		} else {
 			$out['tiles'][] = array(
+				'line'  => __( 'Visitor counting is off. It is private and uses no cookies.', 'bastion-security' ),
 				'area'  => __( 'Visitors', 'bastion-security' ),
 				'value' => __( 'Off', 'bastion-security' ),
 				'label' => __( 'visitor counting', 'bastion-security' ),

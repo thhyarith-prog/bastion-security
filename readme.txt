@@ -3,7 +3,7 @@ Tags: security, firewall, two-factor, malware scanner, brute force
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.1.9
+Stable tag: 1.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -101,6 +101,12 @@ Only these, and only when the matching feature is on: requests to WordPress.org 
 * Interface fonts: Inter (The Inter Project Authors) and Noto Sans Khmer (Google), SIL Open Font License 1.1, bundled in assets/fonts.
 
 == Changelog ==
+
+= 1.2.0 =
+* New: a simpler Prasat Digital overview. It says in one sentence how your site is doing, then shows one job at a time, the urgent ones first. Come back from a job and it checks by itself whether it is done.
+* Improved: every plugin tells you in one plain sentence how it is doing. All checks, charts and recent activity are one click away.
+* Improved: notices of other plugins sit below the answer, and the page is easier to use on phones and with a keyboard.
+* Improved: a site without HTTPS now counts as an urgent job on the overview.
 
 = 1.1.9 =
 Security

@@ -255,7 +255,7 @@ class Bastion_Hardening {
 			$out[]  = array(
 				'id'       => $c['id'],
 				'status'   => $c['status'],
-				'severity' => $w >= 15 ? 'critical' : ( $w >= 10 ? 'high' : ( $w >= 5 ? 'medium' : 'low' ) ),
+				'severity' => $w >= 15 ? 'critical' : ( $w >= 10 || 'https' === $c['id'] ? 'high' : ( $w >= 5 ? 'medium' : 'low' ) ),
 				'title'    => $c['title'],
 				'detail'   => $c['detail'] . ( ! $is_url && $c['fix'] && 'pass' !== $c['status'] ? ' ' . $c['fix'] : '' ),
 				'fix_url'  => $is_url ? $c['fix'] : '',
